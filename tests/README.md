@@ -72,3 +72,26 @@ presentation. It excludes the sleep used to pace presentation. The
 reference targets are 15 ms p95 for a solver step and 33.3 ms p95 for
 total frame work at the default 1280 × 720 framebuffer. The reported
 window backend identifies the measured presentation path.
+
+
+## Sustained flow
+
+The regular suite verifies the Kernos font payloads, periodic seam transport,
+manufactured pressure in anchored and periodic systems, disconnected gauges,
+inlet profiles, volume balance and both preconditioners. For the retained
+0.0.2 numerical and profiling evidence use the following commands.
+
+```sh
+make -j test
+mkdir -p evidence/0.0.2/{002-B,002-D,002-E}
+python3 tests/channel_benchmark.py build/release/kernos-aviator evidence/0.0.2/002-B
+python3 tests/channel_evidence.py build/release/kernos-aviator evidence/0.0.2/002-D
+python3 tests/desktop.py build/release/kernos-aviator evidence/0.0.2/002-E --scenario open-cylinder
+```
+
+The pressure comparison alternates the two preconditioners across three
+Release runs per grid, with five warm-up and twenty measured timesteps each.
+These tests use the same domain, physical inputs and timestep for both methods.
+The physics evidence compares the unobstructed channel against the analytical
+profile in its central section and compares the cylinder on 8 m and 12 m
+channels at equal physical time and spacing.

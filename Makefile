@@ -2,6 +2,10 @@
 .DELETE_ON_ERROR:
 
 CONFIG ?= release
+ifeq ($(origin CC),default)
+CC := clang
+endif
+CC ?= clang
 PYTHON ?= python3
 PKG_CONFIG ?= pkg-config
 ifeq ($(origin CXX),default)
@@ -25,9 +29,10 @@ endif
 build_dir := build/$(CONFIG)
 app := $(build_dir)/kernos-aviator
 core_objects := $(addprefix $(build_dir)/src/,configuration.o geometry.o)
-fluid_objects := $(core_objects) $(addprefix $(build_dir)/src/,grid.o solver.o)
+fluid_objects := $(core_objects) $(addprefix $(build_dir)/src/,grid.o solver.o pressure_multigrid.o)
+font_objects := $(addprefix $(build_dir)/src/,font.o fonts/kernos8x16.o fonts/kernos16x32.o)
 graphics_objects := $(build_dir)/src/framebuffer.o $(build_dir)/src/configuration.o
-visualisation_objects := $(fluid_objects) $(build_dir)/src/framebuffer.o $(build_dir)/src/visualisation.o
+visualisation_objects := $(fluid_objects) $(build_dir)/src/framebuffer.o $(build_dir)/src/visualisation.o $(font_objects)
 app_objects := $(addprefix $(build_dir)/src/,main.o output.o) $(visualisation_objects)
 
 ifneq ($(CONFIG),headless)
@@ -48,7 +53,7 @@ endif
 all: $(app)
 
 $(app): $(app_objects)
-$(build_dir)/test_graphics: $(build_dir)/tests/graphics.o $(graphics_objects) $(window_objects)
+$(build_dir)/test_graphics: $(build_dir)/tests/graphics.o $(graphics_objects) $(font_objects) $(window_objects)
 $(build_dir)/test_geometry: $(build_dir)/tests/geometry.o $(graphics_objects) $(build_dir)/src/geometry.o
 $(build_dir)/test_grid: $(build_dir)/tests/grid.o $(fluid_objects)
 $(build_dir)/numerical_probe: $(build_dir)/tests/numerical_probe.o $(fluid_objects)
@@ -61,6 +66,16 @@ $(app) $(test_programs) $(build_dir)/framebuffer_benchmark:
 $(build_dir)/%.o: %.cpp Makefile | check-compiler
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) -Iinclude $(window_cppflags) $(CXXFLAGS) -std=c++20 -Wall -Wextra -Wpedantic -Wshadow $(mode_flags) -pthread -MMD -MP -c $< -o $@
+
+$(build_dir)/%.o: %.c Makefile | check-c-compiler
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c17 -Wall -Wextra -Wpedantic $(mode_flags) -MMD -MP -c $< -o $@
+
+.PHONY: check-c-compiler
+check-c-compiler:
+	@$(CC) --version | sed -n '1p' | grep -q 'clang version ' || { \
+	    printf '%s\n' 'Kernos Aviator requires Clang. Set CC=clang.' >&2; exit 1; \
+	}
 
 check-compiler:
 	@version="$$($(CXX) --version)" || exit 1; \
@@ -78,10 +93,12 @@ check-sdl:
 
 test: $(app) $(test_programs)
 	$(PYTHON) tests/configuration.py $(app)
+	$(PYTHON) tests/fonts.py
 	SDL_VIDEO_DRIVER=dummy $(build_dir)/test_graphics
 	$(build_dir)/test_geometry
 	$(build_dir)/test_grid
 	$(PYTHON) tests/numerical.py $(build_dir)/numerical_probe $(app)
+	$(PYTHON) tests/boundaries.py $(app) $(build_dir)/numerical_probe
 	$(PYTHON) tests/integration.py $(app) $(window)
 
 benchmarks: $(app) $(build_dir)/framebuffer_benchmark
@@ -89,4 +106,4 @@ benchmarks: $(app) $(build_dir)/framebuffer_benchmark
 clean:
 	rm -rf -- build
 
--include $(wildcard $(build_dir)/src/*.d $(build_dir)/tests/*.d)
+-include $(wildcard $(build_dir)/src/*.d $(build_dir)/src/fonts/*.d $(build_dir)/tests/*.d)

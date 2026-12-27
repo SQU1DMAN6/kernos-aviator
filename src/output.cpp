@@ -33,6 +33,61 @@ void array (
     }
     out << ']';
 }
+constexpr int schema_version = 2;
+
+const char *preconditioner_name (
+    Preconditioner kind
+)
+{
+    return kind == Preconditioner::multigrid ? "multigrid"
+                                             : "jacobi";
+}
+
+void boundaries (
+    std::ostream &out, const Boundary &boundary
+)
+{
+    const auto x =
+        boundary.periodic_x ? "periodic" : "wall";
+    const auto y =
+        boundary.periodic_y ? "periodic" : "wall";
+    out << ",\"boundaries\":{\"west\":\""
+        << (boundary.channel ? "inlet" : x)
+        << "\",\"east\":\""
+        << (boundary.channel ? "pressure-outlet" : x)
+        << "\",\"south\":\"" << y << "\",\"north\":\"" << y
+        << "\"},\"pressure_reference\":\""
+        << (boundary.channel ? "outlet" : "component-mean")
+        << "\""
+        << ",\"outlet_pressure_pa\":";
+    if (boundary.channel)
+        number(out, boundary.outlet_pressure);
+    else
+        out << "null";
+}
+
+void face_field (
+    std::ostream &out,
+    const Grid &grid,
+    const Velocity &velocity,
+    Component component
+)
+{
+    const auto &face = grid.faces(component);
+    const auto [nx, ny] = grid.layout().extent();
+    out << '[';
+    for (int j = 0; j < ny + (component == vertical); ++j)
+        for (int i = 0; i < nx + (component == horizontal);
+             ++i)
+        {
+            if (i || j)
+                out << ',';
+            number(out,
+                   velocity[component][face.index(i, j)]);
+        }
+    out << ']';
+}
+
 } // namespace
 
 Diagnostics::Diagnostics (
@@ -54,10 +109,10 @@ void Diagnostics::run (
 {
     if (!file_.is_open())
         return;
-    file_ << "{\"event\":\"run\",\"version\":\"0.0.1\","
-             "\"display\":\""
-          << display << "\",\"scenario\":\""
-          << (config.cylinder ? "cylinder" : "empty")
+    file_ << "{\"event\":\"run\",\"schema_version\":"
+          << schema_version << ",\"version\":\"" << version
+          << "\",\"display\":\"" << display
+          << "\",\"scenario\":\"" << scenario_name(config)
           << "\",\"grid\":[" << config.grid.width << ','
           << config.grid.height << "],\"domain_m\":["
           << config.domain.x << ',' << config.domain.y
@@ -71,11 +126,15 @@ void Diagnostics::run (
           << config.centre.y << ',' << config.radius
           << "],\"reynolds\":";
     if (config.cylinder && config.viscosity > 0)
-        number(file_,
-               std::hypot(config.initial_velocity.x,
-                          config.initial_velocity.y) *
-                   (2 * config.radius) /
-                   (config.viscosity / config.density));
+        number(
+            file_,
+            (config.boundary.channel
+                 ? config.boundary.inlet_mean
+                 : std::hypot(config.initial_velocity.x,
+                              config.initial_velocity.y)) *
+                (2 * config.radius) /
+                (config.viscosity / config.density)
+        );
     else
         file_ << "null";
     file_ << ",\"framebuffer\":["
@@ -87,18 +146,39 @@ void Diagnostics::run (
           << ",\"vector_interval\":"
           << config.vector_interval
           << ",\"pressure_iteration_override\":"
-          << config.pressure_iterations << "}\n";
+          << config.pressure_iterations
+          << ",\"pressure_preconditioner\":\""
+          << preconditioner_name(config.preconditioner)
+          << "\",\"inlet_profile\":";
+    if (config.boundary.channel)
+        file_ << '\"'
+              << (config.boundary.inlet == Inlet::uniform
+                      ? "uniform"
+                      : "parabolic")
+              << '\"';
+    else
+        file_ << "null";
+    file_ << ",\"inlet_mean_m_s\":";
+    number(file_,
+           config.boundary.channel
+               ? config.boundary.inlet_mean
+               : std::numeric_limits<double>::quiet_NaN());
+    boundaries(file_, config.boundary);
+    file_ << "}\n";
 }
 
 void Diagnostics::step (
-    const Solver &solver, std::string_view event
+    const Solver &solver,
+    std::string_view event,
+    std::string_view reason
 )
 {
     if (!file_.is_open())
         return;
     const auto &report = solver.report();
     const auto &pcg = report.projection;
-    file_ << "{\"event\":\"" << event
+    file_ << "{\"schema_version\":" << schema_version
+          << ",\"event\":\"" << event
           << "\",\"step\":" << solver.steps()
           << ",\"time_s\":" << solver.time()
           << ",\"accepted\":" << std::boolalpha
@@ -129,6 +209,72 @@ void Diagnostics::step (
     number(file_, pcg.residual_pa_m2);
     file_ << ",\"target_per_s\":";
     number(file_, pcg.tolerance_per_s);
+    file_ << ",\"pressure_preconditioner\":\""
+          << preconditioner_name(pcg.preconditioner) << '\"'
+          << ",\"pressure_initial_residual_pa_m2\":";
+    number(file_, pcg.initial_residual_pa_m2);
+    file_ << ",\"pressure_final_residual_pa_m2\":";
+    number(file_, pcg.final_residual_pa_m2);
+    file_ << ",\"pressure_relative_residual\":";
+    number(file_,
+           pcg.initial_residual_pa_m2 > 0
+               ? pcg.final_residual_pa_m2 /
+                     pcg.initial_residual_pa_m2
+               : pcg.initial_residual_pa_m2);
+    file_ << ",\"pressure_assembly_ms\":" << pcg.assembly_ms
+          << ",\"pressure_operator_ms\":" << pcg.operator_ms
+          << ",\"pressure_preconditioner_ms\":"
+          << pcg.preconditioner_ms
+          << ",\"pressure_vector_ms\":" << pcg.vector_ms;
+    const double missing =
+        std::numeric_limits<double>::quiet_NaN();
+    const auto *flow = report.channel && report.accepted
+                           ? &*report.channel
+                           : nullptr;
+    const double imbalance =
+        flow ? flow->outlet_flux - flow->inlet_flux
+             : missing;
+    const auto measurement =
+        [&] (const char *name, double value)
+    {
+        file_ << ",\"" << name << "\":";
+        number(file_, value);
+    };
+    measurement("integrated_divergence_m2_s",
+                pcg.converged ? pcg.after.integral_m2_s
+                              : missing);
+    measurement("inlet_flux_m2_s",
+                flow ? flow->inlet_flux : missing);
+    measurement("outlet_flux_m2_s",
+                flow ? flow->outlet_flux : missing);
+    measurement("signed_flux_imbalance_m2_s", imbalance);
+    measurement("flux_imbalance_m2_s", std::abs(imbalance));
+    measurement("relative_flux_imbalance",
+                flow && flow->inlet_flux > 0
+                    ? std::abs(imbalance) / flow->inlet_flux
+                    : missing);
+    measurement("outlet_backflow_m2_s",
+                flow ? flow->backflow : missing);
+    measurement("outlet_backflow_height_m",
+                flow ? flow->backflow_height : missing);
+    measurement(
+        "outlet_backflow_steps",
+        flow ? static_cast<double>(flow->backflow_steps)
+             : missing
+    );
+    measurement("outlet_adjacent_pressure_pa_relative",
+                flow ? flow->outlet_adjacent_pressure
+                     : missing);
+    measurement("outlet_adjacent_pressure_range_pa",
+                flow ? flow->outlet_pressure_range
+                     : missing);
+    measurement(
+        "outlet_adjacent_pressure_max_step_change_pa",
+        flow ? flow->outlet_pressure_change : missing
+    );
+    if (!reason.empty())
+        file_ << ",\"reason\":"
+              << std::quoted(std::string(reason));
     file_ << "}\n";
 }
 
@@ -161,7 +307,8 @@ void Diagnostics::frame (
 )
 {
     if (file_.is_open())
-        file_ << "{\"event\":\"frame\",\"step\":"
+        file_ << "{\"schema_version\":" << schema_version
+              << ",\"event\":\"frame\",\"step\":"
               << solver.steps() << ",\"view\":\""
               << view_name(view) << "\",\"window\":["
               << window.width << ',' << window.height
@@ -179,7 +326,9 @@ void Diagnostics::close ()
 }
 
 void save_snapshot (
-    const std::filesystem::path &path, const Solver &solver
+    const std::filesystem::path &path,
+    const Solver &solver,
+    const Configuration &config
 )
 {
     std::ofstream out;
@@ -191,15 +340,26 @@ void save_snapshot (
     out << std::setprecision(
                std::numeric_limits<double>::max_digits10
            )
-        << "{\"grid\":[" << nx << ',' << ny
+        << "{\"schema_version\":" << schema_version
+        << ",\"grid\":[" << nx << ',' << ny
         << "],\"spacing_m\":[" << dx << ',' << dy
         << "],\"step\":" << solver.steps()
-        << ",\"time_s\":" << solver.time() << ",\"solid\":";
+        << ",\"time_s\":" << solver.time()
+        << ",\"scenario\":\"" << scenario_name(config)
+        << "\",\"dt_s\":" << config.dt
+        << ",\"rho_kg_m3\":" << config.density
+        << ",\"mu_pa_s\":" << config.viscosity
+        << ",\"pressure_preconditioner\":\""
+        << preconditioner_name(config.preconditioner)
+        << "\",\"u_extent\":[" << nx + 1 << ',' << ny
+        << "],\"v_extent\":[" << nx << ',' << ny + 1 << ']';
+    boundaries(out, grid.boundary());
+    out << ",\"solid\":";
     array(out, grid.occupancy().cells());
     out << ",\"u_m_s\":";
-    array(out, solver.velocity()[horizontal]);
+    face_field(out, grid, solver.velocity(), horizontal);
     out << ",\"v_m_s\":";
-    array(out, solver.velocity()[vertical]);
+    face_field(out, grid, solver.velocity(), vertical);
     out << ",\"pressure_pa_relative\":";
     array(out, solver.pressure());
     out << "}\n";

@@ -11,6 +11,18 @@ Configuration parse_configuration (
 )
 {
     Configuration config;
+    // First resolve the scenario while parsing the options
+    // normally below. Values may themselves look like
+    // flags, so apply presets to fields that were not
+    // explicitly set instead of scanning unparsed arguments
+    // twice.
+    bool grid_set = false, domain_set = false,
+         viscosity_set = false, cylinder_set = false;
+    bool inlet_set = false, outlet_set = false,
+         initial_set = false;
+    bool speed_range_set = false,
+         pressure_range_set = false;
+    bool preconditioner_set = false;
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view flag = argv[i];
@@ -51,19 +63,32 @@ Configuration parse_configuration (
         if (flag == "--help")
             config.help = true;
         else if (flag == "--grid")
+        {
             extent(config.grid);
+            grid_set = true;
+        }
         else if (flag == "--domain")
+        {
             vector(config.domain);
+            domain_set = true;
+        }
         else if (flag == "--density")
             number(config.density);
         else if (flag == "--viscosity")
+        {
             number(config.viscosity);
+            viscosity_set = true;
+        }
         else if (flag == "--initial-velocity")
+        {
             vector(config.initial_velocity);
+            initial_set = true;
+        }
         else if (flag == "--cylinder")
         {
             vector(config.centre);
             number(config.radius);
+            cylinder_set = true;
         }
         else if (flag == "--dt")
             number(config.dt);
@@ -79,13 +104,34 @@ Configuration parse_configuration (
             config.bounded = true;
         }
         else if (flag == "--speed-range")
+        {
             number(config.speed_range);
+            speed_range_set = true;
+        }
         else if (flag == "--pressure-range")
+        {
             number(config.pressure_range);
+            pressure_range_set = true;
+        }
         else if (flag == "--vector-interval")
             number(config.vector_interval);
         else if (flag == "--pressure-iterations")
             number(config.pressure_iterations);
+        else if (flag == "--pressure-preconditioner")
+        {
+            const auto kind = argument();
+            if (kind == "jacobi")
+                config.preconditioner =
+                    Preconditioner::jacobi;
+            else if (kind == "multigrid")
+                config.preconditioner =
+                    Preconditioner::multigrid;
+            else
+                throw ConfigurationError(
+                    "Unknown pressure preconditioner"
+                );
+            preconditioner_set = true;
+        }
         else if (flag == "--diagnostics")
             config.diagnostics = argument();
         else if (flag == "--snapshot")
@@ -96,11 +142,46 @@ Configuration parse_configuration (
         {
             const auto scenario = argument();
             if (scenario != "cylinder" &&
-                scenario != "empty")
+                scenario != "empty" &&
+                scenario != "channel" &&
+                scenario != "open-cylinder")
                 throw ConfigurationError(
                     "Unknown scenario"
                 );
-            config.cylinder = scenario == "cylinder";
+            config.cylinder = scenario == "cylinder" ||
+                              scenario == "open-cylinder";
+            config.boundary.channel =
+                scenario == "channel" ||
+                scenario == "open-cylinder";
+        }
+        else if (flag == "--inlet")
+        {
+            const auto profile = argument();
+            if (profile != "uniform" &&
+                profile != "parabolic")
+                throw ConfigurationError(
+                    "Unknown inlet profile"
+                );
+            config.boundary.inlet = profile == "uniform"
+                                        ? Inlet::uniform
+                                        : Inlet::parabolic;
+            number(config.boundary.inlet_mean);
+            inlet_set = true;
+        }
+        else if (flag == "--outlet-pressure")
+        {
+            number(config.boundary.outlet_pressure);
+            outlet_set = true;
+        }
+        else if (flag == "--periodic")
+        {
+            const auto axes = argument();
+            if (axes != "x" && axes != "y" && axes != "xy")
+                throw ConfigurationError(
+                    "Periodic axes must be x, y or xy"
+                );
+            config.boundary.periodic_x = axes != "y";
+            config.boundary.periodic_y = axes != "x";
         }
         else if (flag == "--visualisation")
         {
@@ -123,7 +204,40 @@ Configuration parse_configuration (
                                      std::string(flag));
     }
     if (!config.help)
+    {
+        if (config.boundary.channel)
+        {
+            if (!grid_set)
+                config.grid = {160, 40};
+            if (!domain_set)
+                config.domain = {8, 2};
+            if (!viscosity_set)
+                config.viscosity = 0.008;
+            if (!preconditioner_set)
+                config.preconditioner =
+                    Preconditioner::multigrid;
+            if (!speed_range_set)
+                config.speed_range = 0.8;
+            if (!pressure_range_set)
+                config.pressure_range = 0.4;
+            if (!cylinder_set)
+            {
+                config.centre = {2, 1};
+                config.radius = 0.2;
+            }
+            if (initial_set)
+                throw ConfigurationError(
+                    "Use --inlet to set the channel "
+                    "velocity"
+                );
+        }
+        else if (inlet_set || outlet_set)
+            throw ConfigurationError(
+                "Inlet and outlet pressure require a "
+                "channel scenario"
+            );
         validate(config);
+    }
     return config;
 }
 
@@ -131,6 +245,20 @@ void validate (
     const Configuration &config
 )
 {
+    const auto &boundary = config.boundary;
+    if (boundary.channel &&
+        (boundary.periodic_x || boundary.periodic_y))
+        throw ConfigurationError(
+            "Periodic axes are incompatible with the "
+            "inlet-fed channel"
+        );
+    if (!std::isfinite(boundary.inlet_mean) ||
+        boundary.inlet_mean < 0 ||
+        !std::isfinite(boundary.outlet_pressure))
+        throw ConfigurationError(
+            "Inlet speed must be finite and non-negative "
+            "and outlet pressure finite"
+        );
     const auto positive = [] (double value)
     { return std::isfinite(value) && value > 0; };
     const auto valid_extent =
@@ -207,11 +335,27 @@ void validate (
         );
 }
 
+const char *scenario_name (
+    const Configuration &config
+)
+{
+    if (config.boundary.channel)
+        return config.cylinder ? "open-cylinder"
+                               : "channel";
+    return config.cylinder ? "cylinder" : "empty";
+}
+
 const char *usage ()
 {
-    return "Kernos Aviator 0.0.1\n"
-           "  --scenario cylinder|empty   --grid NX NY     "
+    return "Kernos Aviator 0.0.2\n"
+           "  --scenario "
+           "cylinder|empty|channel|open-cylinder   --grid "
+           "NX NY     "
            "     --domain WIDTH HEIGHT\n"
+           "  --inlet uniform|parabolic U_MEAN   "
+           "--outlet-pressure PA\n"
+           "  --periodic x|y|xy   "
+           "--pressure-preconditioner jacobi|multigrid\n"
            "  --density KG_M3             --viscosity PA_S "
            "     --dt SECONDS\n"
            "  --initial-velocity UX UY    --cylinder X Y R "

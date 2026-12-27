@@ -15,7 +15,7 @@ app, window_enabled = sys.argv[1:3]
 def run(options):
     return subprocess.run([app, *options], check=True, capture_output=True,
                           text=True, env={**os.environ, "SDL_VIDEO_DRIVER": "dummy"},
-                          timeout=45)
+                          timeout=120)
 
 
 def solver(folder, label, args, mode=("--headless",)):

@@ -15,7 +15,8 @@ class Diagnostics
     void run (const Configuration &config,
               std::string_view display);
     void step (const Solver &solver,
-               std::string_view event);
+               std::string_view event,
+               std::string_view reason = {});
     void frame (const Solver &solver,
                 View view,
                 Extent window,
@@ -30,6 +31,7 @@ class Diagnostics
 };
 
 void save_snapshot (const std::filesystem::path &path,
-                    const Solver &solver);
+                    const Solver &solver,
+                    const Configuration &config);
 const char *view_name (View view);
 } // namespace aviator

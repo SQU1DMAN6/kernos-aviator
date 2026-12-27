@@ -1,3 +1,4 @@
+#include "aviator/font.hpp"
 #include "aviator/framebuffer.hpp"
 #include "check.hpp"
 
@@ -8,6 +9,7 @@
 #include <SDL3/SDL_main.h>
 #endif
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -74,6 +76,43 @@ int main (
     frame.resize({160, 90});
     check(frame.stride() == 640 && frame.row(0)[0] == black,
           "resize resets storage");
+
+    for (const auto font : {BitmapFont::kernos_8x16,
+                            BitmapFont::kernos_16x32})
+    {
+        const auto [width, height] = glyph_size(font);
+        Framebuffer glyph({width * 2, height * 2},
+                          width * 8 + 16);
+        glyph.clear(green);
+        const TextStyle transparent{font, red, {}};
+        draw_text(glyph, 0, 0, "A\n?", transparent);
+        const auto reference =
+            std::vector<Colour>(glyph.pixels().begin(),
+                                glyph.pixels().end());
+        check(std::ranges::count(reference, red) > 0 &&
+                  std::ranges::count(reference, green) > 0,
+              "font foreground and transparency");
+        glyph.clear(green);
+        draw_text(glyph, 0, 0, "A\n\001", transparent);
+        check(std::ranges::equal(glyph.pixels(), reference),
+              "newline and unsupported character fallback");
+        glyph.resize({width, height});
+        draw_text(glyph,
+                  -2,
+                  -2,
+                  "A long clipped line",
+                  {font, red, green, 1, 1});
+        check(std::ranges::count(glyph.pixels(), green) > 0,
+              "opaque glyph and clipping after resize");
+        draw_text(glyph,
+                  width - 1,
+                  height - 1,
+                  "A",
+                  {font, red, green});
+        check(glyph.row(height - 1).size() ==
+                  static_cast<std::size_t>(width),
+              "bottom and right glyph clipping");
+    }
 
     if (argc > 1)
     {
@@ -142,6 +181,28 @@ int main (
                                nullptr) &&
               pixel == black,
           "presentation letterboxing");
+    const int centre_x = surface->w / 2;
+    const int centre_y = surface->h / 2;
+    Framebuffer thin_stroke({surface->w * 2,
+                             surface->h * 2});
+    thin_stroke.clear(black);
+    thin_stroke.vertical(0,
+                         thin_stroke.extent().height - 1,
+                         2 * centre_x + 1,
+                         red);
+    window.present(thin_stroke);
+    surface = SDL_GetWindowSurface(native);
+    check(SDL_ReadSurfacePixel(surface,
+                               centre_x,
+                               centre_y,
+                               &pixel.r,
+                               &pixel.g,
+                               &pixel.b,
+                               nullptr) &&
+              pixel.r == red.r / 2 && pixel.b == red.b / 2,
+          "downscaling preserves coverage of a thin label "
+          "stroke");
+
     event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
     event.window.windowID = window.id();
     check(SDL_PushEvent(&event) && window.poll().quit,

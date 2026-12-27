@@ -32,8 +32,9 @@ Divergence divergence (
         {
             if (!grid.occupancy().fluid(i, j))
                 continue;
-            const double value =
-                std::abs(grid.divergence(velocity, i, j));
+            const double signed_value =
+                grid.divergence(velocity, i, j);
+            const double value = std::abs(signed_value);
             if (!std::isfinite(value))
             {
                 result.mean_abs = result.maximum_abs =
@@ -41,11 +42,14 @@ Divergence divergence (
                 return result;
             }
             result.mean_abs += value;
+            result.integral_m2_s += signed_value;
             result.maximum_abs =
                 std::max(result.maximum_abs, value);
             ++fluid;
         }
     result.mean_abs /= fluid;
+    const auto [dx, dy] = grid.layout().spacing();
+    result.integral_m2_s *= dx * dy;
     return result;
 }
 } // namespace
@@ -60,6 +64,7 @@ void advect (
 )
 {
     const auto [dx, dy] = grid.layout().spacing();
+    const auto &boundary = grid.boundary();
     for (const auto component : {horizontal, vertical})
     {
         const auto &face = grid.faces(component);
@@ -67,9 +72,22 @@ void advect (
             for (int i = 0; i < face.extent.width; ++i)
             {
                 const auto index = face.index(i, j);
-                if (!face.open[index])
+                if (face.roles[index] == FaceRole::wall)
                 {
                     output[component][index] = 0;
+                    continue;
+                }
+                if (face.roles[index] == FaceRole::inlet)
+                {
+                    output[component][index] =
+                        grid.inlet_velocity(j);
+                    continue;
+                }
+                if (face.roles[index] == FaceRole::outlet)
+                {
+                    output[component][index] =
+                        input[component]
+                             [face.index(i - 1, j)];
                     continue;
                 }
                 const Vec2 point{(i + face.offset.x) * dx,
@@ -90,10 +108,17 @@ void advect (
                 const auto trace = trace_segment(
                     grid.occupancy(),
                     point,
-                    departure(point, velocity, dt)
+                    departure(point, velocity, dt),
+                    boundary.periodic_x,
+                    boundary.periodic_y
                 );
                 double sample = 0;
-                if (trace.end == TraceEnd::complete)
+                if (trace.end == TraceEnd::complete ||
+                    (boundary.channel &&
+                     trace.end == TraceEnd::outside &&
+                     (trace.point.x <= 0 ||
+                      trace.point.x >=
+                          grid.layout().domain().x)))
                     sample = grid.sample_component(
                         input, component, trace.point
                     );
@@ -123,17 +148,29 @@ void diffuse (
             for (int i = 0; i < face.extent.width; ++i)
             {
                 const auto index = face.index(i, j);
-                if (!face.open[index])
+                if (face.roles[index] == FaceRole::wall)
                 {
                     output[component][index] = 0;
                     continue;
                 }
+                if (face.roles[index] == FaceRole::inlet)
+                {
+                    output[component][index] =
+                        grid.inlet_velocity(j);
+                    continue;
+                }
+                if (face.roles[index] == FaceRole::outlet)
+                    continue;
                 const double value = field[index];
                 const auto neighbour =
                     [&] (int x, int y, bool tangential)
                 {
                     if (face.active(x, y))
                         return field[face.index(x, y)];
+                    if (grid.boundary().channel &&
+                        component == vertical &&
+                        x == face.extent.width)
+                        return value;
                     return tangential ? -value : 0.0;
                 };
                 output[component][index] =
@@ -158,11 +195,20 @@ void diffuse (
                           value);
             }
     }
+    if (grid.boundary().channel)
+    {
+        const auto &u = grid.faces(horizontal);
+        const int end = u.extent.width - 1;
+        for (int j = 0; j < u.extent.height; ++j)
+            if (u.role(end, j) == FaceRole::outlet)
+                output[horizontal][u.index(end, j)] =
+                    output[horizontal][u.index(end - 1, j)];
+    }
 }
 } // namespace numerical
 
 PressureProjection::PressureProjection (
-    const Grid &grid
+    const Grid &grid, Preconditioner kind
 )
     : grid_(grid), stencils_(grid.layout().cells()),
       component_(stencils_.size(), -1),
@@ -171,6 +217,7 @@ PressureProjection::PressureProjection (
       direction_(stencils_.size()),
       product_(stencils_.size())
 {
+    const auto start = Clock::now();
     const auto &layout = grid.layout();
     const auto [nx, ny] = layout.extent();
     const auto [dx, dy] = layout.spacing();
@@ -194,19 +241,44 @@ PressureProjection::PressureProjection (
             if (!grid.occupancy().fluid(i, j))
                 continue;
             double diagonal = 0;
+            constexpr std::array<Component, 4> components{
+                horizontal, horizontal, vertical, vertical};
+            constexpr std::array<int, 4> face_x{0, 1, 0, 0};
+            constexpr std::array<int, 4> face_y{0, 0, 0, 1};
             for (std::size_t edge = 0;
                  edge < shift_x.size();
                  ++edge)
             {
-                const int x = i + shift_x[edge];
-                const int y = j + shift_y[edge];
-                if (grid.occupancy().fluid(x, y))
+                const auto role =
+                    grid.faces(components[edge])
+                        .role(i + face_x[edge],
+                              j + face_y[edge]);
+                const double weight = edge < 2 ? wx_ : wy_;
+                if (role == FaceRole::interior ||
+                    role == FaceRole::periodic)
                 {
+                    const auto [x, y] =
+                        grid.cell_coordinates(
+                            i + shift_x[edge],
+                            j + shift_y[edge]
+                        );
                     stencil.neighbour[edge] =
                         layout.cell(x, y);
-                    diagonal += edge < 2 ? wx_ : wy_;
+                    diagonal += weight;
+                }
+                else if (role == FaceRole::outlet)
+                {
+                    // The reference pressure is half a cell
+                    // from its centre.
+                    stencil.anchor += 2 * weight;
+                    diagonal += 2 * weight;
                 }
             }
+            if (!std::isfinite(diagonal))
+                throw ConfigurationError(
+                    "Pressure diagonal exceeds the finite "
+                    "coefficient range"
+                );
             stencil.inverse_diagonal =
                 diagonal > 0 ? 1 / diagonal : 0;
         }
@@ -223,23 +295,44 @@ PressureProjection::PressureProjection (
                 static_cast<int>(component_sizes_.size());
             component_[cell] = component;
             pending.push_back(cell);
+            bool anchored = false, fed = false;
             for (std::size_t next = 0;
                  next < pending.size();
                  ++next)
+            {
+                const int p = pending[next];
+                anchored |= stencils_[p].anchor > 0;
+                fed |= p % nx == 0 &&
+                       grid.faces(horizontal)
+                               .role(0, p / nx) ==
+                           FaceRole::inlet;
                 for (const int neighbour :
-                     stencils_[pending[next]].neighbour)
+                     stencils_[p].neighbour)
                     if (component_[neighbour] < 0)
                     {
                         component_[neighbour] = component;
                         pending.push_back(neighbour);
                     }
-
+            }
+            if (fed && !anchored)
+                throw ConfigurationError(
+                    "Inlet fluid region " +
+                    std::to_string(component) +
+                    " has no pressure outlet"
+                );
+            anchored_.push_back(anchored);
             component_sizes_.push_back(
                 static_cast<int>(pending.size())
             );
             pending.clear();
         }
     component_sum_.resize(component_sizes_.size());
+    preconditioned_.resize(stencils_.size());
+    if (kind == Preconditioner::multigrid)
+        multigrid_.emplace(
+            layout.extent(), stencils_, wx_, wy_
+        );
+    assembly_ms_ = elapsed(start);
 }
 
 void PressureProjection::zero_mean (
@@ -248,12 +341,12 @@ void PressureProjection::zero_mean (
 {
     std::ranges::fill(component_sum_, 0.0);
     for (std::size_t i = 0; i < field.size(); ++i)
-        if (component_[i] >= 0)
+        if (component_[i] >= 0 && !anchored_[component_[i]])
             component_sum_[component_[i]] += field[i];
     for (std::size_t i = 0; i < component_sum_.size(); ++i)
         component_sum_[i] /= component_sizes_[i];
     for (std::size_t i = 0; i < field.size(); ++i)
-        if (component_[i] >= 0)
+        if (component_[i] >= 0 && !anchored_[component_[i]])
             field[i] -= component_sum_[component_[i]];
 }
 
@@ -266,7 +359,35 @@ double PressureProjection::apply_stencil (
     return wx_ * ((centre - field[n[0]]) +
                   (centre - field[n[1]])) +
            wy_ * ((centre - field[n[2]]) +
-                  (centre - field[n[3]]));
+                  (centre - field[n[3]])) +
+           stencils_[index].anchor * centre;
+}
+
+double PressureProjection::precondition (
+    bool initial, ProjectionReport &report
+)
+{
+    const auto start = Clock::now();
+    double weighted = 0;
+    if (multigrid_)
+    {
+        multigrid_->apply(residual_, preconditioned_);
+        for (std::size_t i = 0; i < residual_.size(); ++i)
+            weighted += residual_[i] * preconditioned_[i];
+    }
+    else
+        for (std::size_t i = 0; i < residual_.size(); ++i)
+        {
+            preconditioned_[i] =
+                residual_[i] *
+                stencils_[i].inverse_diagonal;
+            weighted +=
+                initial ? residual_[i] * preconditioned_[i]
+                        : residual_[i] * residual_[i] *
+                              stencils_[i].inverse_diagonal;
+        }
+    report.preconditioner_ms += elapsed(start);
+    return weighted;
 }
 
 ProjectionReport PressureProjection::apply (
@@ -274,6 +395,10 @@ ProjectionReport PressureProjection::apply (
 )
 {
     ProjectionReport report;
+    report.preconditioner = multigrid_
+                                ? Preconditioner::multigrid
+                                : Preconditioner::jacobi;
+    report.assembly_ms = assembly_ms_;
     report.before = divergence(grid_, velocity);
     report.limit = limit;
     report.tolerance_per_s =
@@ -286,8 +411,11 @@ ProjectionReport PressureProjection::apply (
     if (report.before.maximum_abs <= report.tolerance_per_s)
     {
         report.after = report.before;
-        report.residual_pa_m2 =
-            report.before.maximum_abs / dt_over_density;
+        report.initial_residual_pa_m2 =
+            report.final_residual_pa_m2 =
+                report.residual_pa_m2 =
+                    report.before.maximum_abs /
+                    dt_over_density;
         report.converged =
             std::isfinite(report.residual_pa_m2);
         return report;
@@ -304,34 +432,35 @@ ProjectionReport PressureProjection::apply (
                           dt_over_density;
         }
     zero_mean(rhs_);
+    std::ranges::copy(rhs_, residual_.begin());
+    const auto maximum_abs = [] (double a, double b)
+    { return std::abs(a) < std::abs(b); };
+    report.initial_residual_pa_m2 =
+        std::abs(*std::ranges::max_element(rhs_,
+                                           maximum_abs));
+    report.final_residual_pa_m2 = report.residual_pa_m2 =
+        report.initial_residual_pa_m2;
+    double weighted = precondition(true, report);
+    std::ranges::copy(preconditioned_, direction_.begin());
 
-    double weighted = 0;
-    for (std::size_t i = 0; i < residual_.size(); ++i)
-    {
-        residual_[i] = rhs_[i];
-        direction_[i] =
-            rhs_[i] * stencils_[i].inverse_diagonal;
-        weighted += rhs_[i] * direction_[i];
-    }
-
-    report.residual_pa_m2 =
-        report.before.maximum_abs / dt_over_density;
     const double target = 0.98 * report.tolerance_per_s;
     for (int iteration = 0; iteration < limit; ++iteration)
     {
+        const auto operator_start = Clock::now();
+        for (std::size_t i = 0; i < direction_.size(); ++i)
+            product_[i] = apply_stencil(i, direction_);
+        report.operator_ms += elapsed(operator_start);
+
+        const auto vector_start = Clock::now();
         double norm = 0;
         for (std::size_t i = 0; i < direction_.size(); ++i)
-        {
-            product_[i] = apply_stencil(i, direction_);
             norm += direction_[i] * product_[i];
-        }
         if (!std::isfinite(norm) ||
             !std::isfinite(weighted) || norm <= 0 ||
             weighted <= 0)
             return report;
 
         const double alpha = weighted / norm;
-        double next_weighted = 0;
         double maximum_residual = 0;
         for (std::size_t i = 0; i < residual_.size(); ++i)
         {
@@ -339,21 +468,31 @@ ProjectionReport PressureProjection::apply (
             residual_[i] -= alpha * product_[i];
             if (!std::isfinite(residual_[i]))
             {
-                report.residual_pa_m2 =
-                    std::numeric_limits<double>::infinity();
+                report.final_residual_pa_m2 =
+                    report.residual_pa_m2 =
+                        std::numeric_limits<
+                            double>::infinity();
                 return report;
             }
             maximum_residual =
                 std::max(maximum_residual,
                          std::abs(residual_[i]));
-            next_weighted += residual_[i] * residual_[i] *
-                             stencils_[i].inverse_diagonal;
         }
+        report.vector_ms += elapsed(vector_start);
         ++report.iterations;
-        report.residual_pa_m2 = maximum_residual;
+        report.final_residual_pa_m2 =
+            report.residual_pa_m2 = maximum_residual;
         if (maximum_residual * dt_over_density <= target)
         {
             zero_mean(correction_);
+            report.final_residual_pa_m2 = 0;
+            for (std::size_t i = 0; i < residual_.size();
+                 ++i)
+                report.final_residual_pa_m2 = std::max(
+                    report.final_residual_pa_m2,
+                    std::abs(rhs_[i] -
+                             apply_stencil(i, correction_))
+                );
             subtract_gradient(velocity,
                               correction_,
                               dt_over_density);
@@ -362,17 +501,22 @@ ProjectionReport PressureProjection::apply (
                 report.after.maximum_abs / dt_over_density;
             report.converged =
                 std::isfinite(report.residual_pa_m2) &&
+                report.final_residual_pa_m2 *
+                        dt_over_density <=
+                    report.tolerance_per_s &&
                 report.after.maximum_abs <=
                     report.tolerance_per_s;
             return report;
         }
 
+        const double next_weighted =
+            precondition(false, report);
+        const auto direction_start = Clock::now();
         const double beta = next_weighted / weighted;
         for (std::size_t i = 0; i < direction_.size(); ++i)
             direction_[i] =
-                residual_[i] *
-                    stencils_[i].inverse_diagonal +
-                beta * direction_[i];
+                preconditioned_[i] + beta * direction_[i];
+        report.vector_ms += elapsed(direction_start);
         weighted = next_weighted;
     }
     return report;
@@ -405,37 +549,52 @@ void PressureProjection::subtract_gradient (
             for (int i = 0; i < face.extent.width; ++i)
             {
                 const auto index = face.index(i, j);
-                if (face.open[index])
+                const auto role = face.roles[index];
+                if (role == FaceRole::interior ||
+                    role == FaceRole::periodic)
+                {
+                    const auto [x, y] =
+                        grid_.cell_coordinates(
+                            i - offset_x, j - offset_y
+                        );
                     velocity[component][index] -=
                         scale *
                         (pressure[grid_.layout().cell(i,
                                                       j)] -
-                         pressure[grid_.layout().cell(
-                             i - offset_x, j - offset_y
-                         )]);
+                         pressure[grid_.layout().cell(x,
+                                                      y)]);
+                }
+                else if (role == FaceRole::outlet)
+                    velocity[component][index] +=
+                        2 * scale *
+                        pressure[grid_.layout().cell(i - 1,
+                                                     j)];
             }
     }
 }
 
 std::size_t PressureProjection::memory_bytes () const
 {
-    return stencils_.capacity() * sizeof(Stencil) +
+    return stencils_.capacity() * sizeof(PressureRow) +
+           anchored_.capacity() +
            (component_.capacity() +
             component_sizes_.capacity()) *
                sizeof(int) +
            (component_sum_.capacity() +
             correction_.capacity() + rhs_.capacity() +
             residual_.capacity() + direction_.capacity() +
-            product_.capacity()) *
-               sizeof(double);
+            product_.capacity() +
+            preconditioned_.capacity()) *
+               sizeof(double) +
+           (multigrid_ ? multigrid_->memory_bytes() : 0);
 }
 
 Solver::Solver (
     Occupancy occupancy, const Configuration &config
 )
-    : grid_(std::move(occupancy)), dt_(config.dt),
-      viscosity_dt_(config.viscosity / config.density *
-                    dt_),
+    : grid_(std::move(occupancy), config.boundary),
+      dt_(config.dt), viscosity_dt_(config.viscosity /
+                                    config.density * dt_),
       dt_over_density_(dt_ / config.density),
       limit_(
           config.pressure_iterations != 0
@@ -448,7 +607,7 @@ Solver::Solver (
       candidate_(grid_.make_velocity()),
       pressure_(grid_.layout().cells()),
       candidate_pressure_(pressure_.size()),
-      projection_(grid_)
+      projection_(grid_, config.preconditioner)
 {
     validate(config);
     const auto [dx, dy] = grid_.layout().spacing();
@@ -515,6 +674,63 @@ void Solver::project ()
     check_velocity(candidate_);
 }
 
+void Solver::measure_channel (
+    const std::vector<double> &pressure, bool initial
+)
+{
+    if (!grid_.boundary().channel)
+        return;
+
+    const auto [nx, ny] = grid_.layout().extent();
+    const double dy = grid_.layout().spacing().y;
+    const auto &u = grid_.faces(horizontal);
+    auto &flow = report_.channel.emplace();
+    double low = std::numeric_limits<double>::infinity();
+    double high = -low;
+    int count = 0;
+    if (!initial)
+        flow.outlet_pressure_change = 0;
+    for (int j = 0; j < ny; ++j)
+    {
+        if (u.role(0, j) == FaceRole::inlet)
+            flow.inlet_flux +=
+                dy * candidate_[horizontal][u.index(0, j)];
+        if (u.role(nx, j) == FaceRole::outlet)
+        {
+            const double speed =
+                candidate_[horizontal][u.index(nx, j)];
+            flow.outlet_flux += dy * speed;
+            if (speed < 0)
+            {
+                flow.backflow -= dy * speed;
+                flow.backflow_height += dy;
+            }
+            const auto cell =
+                grid_.layout().cell(nx - 1, j);
+            const double value = pressure[cell];
+            if (!initial)
+                flow.outlet_pressure_change = std::max(
+                    flow.outlet_pressure_change,
+                    std::abs(value - pressure_[cell])
+                );
+            low = std::min(low, value);
+            high = std::max(high, value);
+            flow.outlet_adjacent_pressure += value;
+            ++count;
+        }
+    }
+    flow.outlet_adjacent_pressure /= count;
+    flow.outlet_pressure_range = high - low;
+    const double significant =
+        1e-9 * std::max(flow.inlet_flux,
+                        std::abs(flow.outlet_flux));
+    backflow_steps_ =
+        flow.backflow > significant
+            ? (initial ? 1 : backflow_steps_ + 1)
+            : 0;
+    flow.backflow_steps = backflow_steps_;
+}
+
 void Solver::initialise (
     Vec2 scale
 )
@@ -524,8 +740,11 @@ void Solver::initialise (
     candidate_ = grid_.initial_velocity(scale);
     check_velocity(candidate_);
     project();
+    std::ranges::fill(candidate_pressure_, 0.0);
+    measure_channel(candidate_pressure_, true);
     velocity_.swap(candidate_);
-    std::ranges::fill(pressure_, 0.0);
+    pressure_.swap(candidate_pressure_);
+    initialised_ = true;
     steps_ = 0;
     report_.accepted = true;
     report_.solver_ms = elapsed(start);
@@ -555,6 +774,7 @@ void Solver::advance ()
                              [] (double p)
                              { return std::isfinite(p); }))
         throw NumericalError("Non-finite pressure");
+    measure_channel(candidate_pressure_, false);
     velocity_.swap(candidate_);
     pressure_.swap(candidate_pressure_);
     ++steps_;
@@ -570,7 +790,7 @@ std::size_t Solver::memory_bytes () const
                          candidate_pressure_.capacity()) *
                             sizeof(double);
     for (const auto component : {horizontal, vertical})
-        bytes += grid_.faces(component).open.capacity() +
+        bytes += grid_.faces(component).roles.capacity() +
                  (velocity_[component].capacity() +
                   advected_[component].capacity() +
                   candidate_[component].capacity()) *

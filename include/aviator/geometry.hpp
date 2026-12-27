@@ -114,5 +114,8 @@ struct Trace
 
 Trace trace_segment (const Occupancy &occupancy,
                      Vec2 from,
-                     Vec2 to);
+                     Vec2 to,
+                     bool periodic_x = false,
+                     bool periodic_y = false);
+int wrap_index (int index, int size);
 } // namespace aviator

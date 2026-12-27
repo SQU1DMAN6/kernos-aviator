@@ -14,13 +14,24 @@ enum Component
     vertical
 };
 
+enum class FaceRole : std::uint8_t
+{
+    wall,
+    interior,
+    inlet,
+    outlet,
+    periodic
+};
+
 struct FaceLayout
 {
     Extent extent;
     Vec2 offset;
-    std::vector<std::uint8_t> open;
+    bool periodic_x, periodic_y;
+    std::vector<FaceRole> roles;
     std::size_t index (int i, int j) const;
     bool active (int i, int j) const;
+    FaceRole role (int i, int j) const;
 };
 
 using Velocity = std::array<std::vector<double>, 2>;
@@ -28,7 +39,8 @@ using Velocity = std::array<std::vector<double>, 2>;
 class Grid
 {
   public:
-    explicit Grid (Occupancy occupancy);
+    explicit Grid (Occupancy occupancy,
+                   Boundary boundary = {});
     const Occupancy &occupancy () const
     {
         return occupancy_;
@@ -43,6 +55,14 @@ class Grid
     {
         return faces_[component];
     }
+    const Boundary &boundary () const
+    {
+        return boundary_;
+    }
+    std::array<int, 2> cell_coordinates (int i,
+                                         int j) const;
+    bool fluid (int i, int j) const;
+    double inlet_velocity (int j) const;
     Velocity make_velocity () const;
     Velocity initial_velocity (Vec2 scale) const;
     double divergence (const Velocity &velocity,
@@ -59,6 +79,8 @@ class Grid
 
   private:
     Occupancy occupancy_;
+    Boundary boundary_;
+    double inlet_scale_{};
     std::array<FaceLayout, 2> faces_;
 };
 

@@ -32,8 +32,10 @@ Window::Window (
         "wayland";
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION,
                 wayland ? "1" : "0");
+    const std::string title =
+        "Kernos Aviator " + std::string(version);
     window_ =
-        SDL_CreateWindow("Kernos Aviator 0.0.1",
+        SDL_CreateWindow(title.c_str(),
                          extent.width,
                          extent.height,
                          SDL_WINDOW_RESIZABLE |
@@ -130,18 +132,82 @@ void Window::present (
             surface_pixels_.resize(target_);
         }
         const auto [x, y, width, height] = viewport_;
-        for (int row = 0; row < height; ++row)
+        if (width < extent.width || height < extent.height)
         {
-            const auto input =
-                frame.row(std::int64_t{row} *
-                          extent.height / height);
-            auto output =
-                surface_pixels_.row(y + row).subspan(x,
-                                                     width);
-            for (int col = 0; col < width; ++col)
-                output[col] = input[std::int64_t{col} *
-                                    extent.width / width];
+            // Sample from both sides of the destination
+            // pixel centre so narrow text strokes are still
+            // visible when the window shrinks.
+            const auto coordinate =
+                [] (int index, int input, int output)
+            {
+                return std::clamp(
+                    (index + 0.5) * input / output - 0.5,
+                    0.0,
+                    input - 1.0
+                );
+            };
+            for (int row = 0; row < height; ++row)
+            {
+                const double sy =
+                    coordinate(row, extent.height, height);
+                const int top = static_cast<int>(sy);
+                const auto upper = frame.row(top);
+                const auto lower =
+                    frame.row(std::min(top + 1,
+                                       extent.height - 1));
+                auto output =
+                    surface_pixels_.row(y + row).subspan(
+                        x, width
+                    );
+                for (int col = 0; col < width; ++col)
+                {
+                    const double sx = coordinate(
+                        col, extent.width, width
+                    );
+                    const int left = static_cast<int>(sx);
+                    const int right =
+                        std::min(left + 1,
+                                 extent.width - 1);
+                    const auto blend =
+                        [&] (std::uint8_t Colour::*channel)
+                    {
+                        const double above =
+                            std::lerp(upper[left].*channel,
+                                      upper[right].*channel,
+                                      sx - left);
+                        const double below =
+                            std::lerp(lower[left].*channel,
+                                      lower[right].*channel,
+                                      sx - left);
+                        return static_cast<std::uint8_t>(
+                            std::lerp(above,
+                                      below,
+                                      sy - top) +
+                            0.5
+                        );
+                    };
+                    output[col] = {blend(&Colour::r),
+                                   blend(&Colour::g),
+                                   blend(&Colour::b),
+                                   blend(&Colour::a)};
+                }
+            }
         }
+        else
+            for (int row = 0; row < height; ++row)
+            {
+                const auto input =
+                    frame.row(std::int64_t{row} *
+                              extent.height / height);
+                auto output =
+                    surface_pixels_.row(y + row).subspan(
+                        x, width
+                    );
+                for (int col = 0; col < width; ++col)
+                    output[col] =
+                        input[std::int64_t{col} *
+                              extent.width / width];
+            }
         origin = surface_pixels_.pixels().data();
         pitch = static_cast<int>(surface_pixels_.stride());
     }

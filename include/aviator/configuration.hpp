@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace aviator
 {
@@ -31,6 +32,30 @@ enum class View
     pressure
 };
 
+enum class Preconditioner
+{
+    jacobi,
+    multigrid
+};
+
+inline constexpr std::string_view version = "0.0.2";
+
+enum class Inlet
+{
+    uniform,
+    parabolic
+};
+
+struct Boundary
+{
+    bool channel{};
+    bool periodic_x{};
+    bool periodic_y{};
+    Inlet inlet = Inlet::parabolic;
+    double inlet_mean = 0.4;
+    double outlet_pressure{};
+};
+
 struct Configuration
 {
     Extent grid{64, 36};
@@ -48,6 +73,8 @@ struct Configuration
     double pressure_range = 0.1;
     int vector_interval = 5;
     int pressure_iterations = 0;
+    Preconditioner preconditioner = Preconditioner::jacobi;
+    Boundary boundary;
     bool cylinder = true;
     bool headless = false;
     bool help = false;
@@ -70,5 +97,6 @@ struct NumericalError : std::runtime_error
 
 Configuration parse_configuration (int argc, char **argv);
 void validate (const Configuration &config);
+const char *scenario_name (const Configuration &config);
 const char *usage ();
 } // namespace aviator

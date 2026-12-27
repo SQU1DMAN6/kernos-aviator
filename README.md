@@ -1,7 +1,7 @@
 # Kernos Aviator
 
-Kernos Aviator v0.0.1 simulates viscous, incompressible flow around a stationary
-circle in a closed two-dimensional box. It presents the computed fields through
+Kernos Aviator v0.0.2 simulates viscous, incompressible flow in a
+two-dimensional enclosure or a sustained channel with a stationary cylinder. It presents the computed fields through
 a software framebuffer on Linux. The same solver supports headless validation
 and exports full numerical fields for analysis.
 
@@ -14,22 +14,28 @@ SDL 3.4.22 and Python 3.14.10.
 
 ```sh
 make -j
-build/release/kernos-aviator
+build/release/kernos-aviator --scenario open-cylinder --visualisation vectors
 ```
 
-Press **1** for speed, **2** for vectors, **3** for streamlines and **4** for
-relative pressure. **Space** pauses or resumes the solver. **Esc** closes the
+Press **1** for air speed, **2** for velocity vectors, **3** for instantaneous
+streamlines and **4** for relative pressure. The colour bar gives speed in m/s.
+Arrowheads give flow direction and the sample arrow explains the length scale. **Space** pauses or resumes the solver. **Esc** closes the
 window. Choose the stationary cylinder location and radius on the command line
-in metres. Use `--scenario empty` for the same enclosure without the cylinder.
+in metres. Choose `--scenario channel` for unobstructed sustained flow,
+`cylinder` for the legacy enclosure, or `empty` for an empty enclosure.
 
 ```sh
 build/release/kernos-aviator --cylinder 1.4 1.125 0.25 --initial-velocity 0.4 0
-build/release/kernos-aviator --headless --steps 50 \
+build/release/kernos-aviator --headless --scenario open-cylinder --steps 500 \
   --diagnostics build/run.jsonl --snapshot build/state.json --frame build/flow.ppm
 ```
 
 Run `build/release/kernos-aviator --help` for the grid, fluid parameters, display
-ranges and output options. A headless run defaults to 100 fixed steps. The
+ranges and output options. Channel options include
+`--inlet uniform|parabolic U_MEAN` (m/s) and `--outlet-pressure PA`. Enclosed
+scenarios accept `--periodic x|y|xy`. Select a pressure preconditioner with
+`--pressure-preconditioner jacobi|multigrid`. Channels default to multigrid and
+enclosed cases default to Jacobi. A headless run defaults to 100 fixed steps. The
 window runs until closed, or until it reaches a supplied `--steps` count.
 When increasing the resolution or viscosity, set a correspondingly smaller
 `--dt`. The configuration rejects timesteps outside the explicit diffusion
@@ -48,5 +54,7 @@ build directory. Test logs and captures saved under `evidence/` are kept.
 - [Architecture and output interfaces](docs/architecture.md)
 - [Numerical methods and limitations](docs/numerical-methods.md)
 - [Coordinate systems](docs/coordinate-systems.md)
+- [Sustained-flow scene](docs/sustained-flow-scene.md)
+- [0.0.2 implementation and validation](docs/changes/0.0.2.md)
 - [Milestone 001 acceptance](docs/milestone-001.md)
 - [Test and benchmark reproduction](tests/README.md)

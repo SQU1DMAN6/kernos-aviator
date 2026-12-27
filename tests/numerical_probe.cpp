@@ -1,6 +1,7 @@
 #include "aviator/solver.hpp"
 #include "check.hpp"
 
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <numbers>
@@ -106,7 +107,113 @@ void manufactured_pressure ()
     std::cout << '\n';
 }
 
-void project_mask ()
+void seam_transport ()
+{
+    Boundary boundary;
+    boundary.periodic_x = boundary.periodic_y = true;
+    const Grid grid(Occupancy(GridLayout({37, 12},
+                                         {3.7, 1.2})),
+                    boundary);
+    auto velocity = grid.make_velocity();
+    auto output = grid.make_velocity();
+    std::ranges::fill(velocity[horizontal], 0.4);
+    const auto &v = grid.faces(vertical);
+    for (int j = 0; j < v.extent.height; ++j)
+        for (int i = 0; i < v.extent.width; ++i)
+            velocity[vertical][v.index(i, j)] =
+                0.12 * std::sin(2 * std::numbers::pi *
+                                (i + 0.5) / v.extent.width);
+    numerical::advect(grid, velocity, 0.08, output);
+    write(output);
+}
+
+void boundary_projection (
+    bool channel, Preconditioner method
+)
+{
+    constexpr int nx = 27, ny = 13;
+    constexpr double dx = 0.1, dy = 0.07, factor = 0.02;
+    const GridLayout layout({nx, ny}, {nx * dx, ny * dy});
+    Boundary boundary;
+    boundary.channel = channel;
+    boundary.periodic_x = boundary.periodic_y = !channel;
+    boundary.inlet_mean = 0;
+    const Grid grid{Occupancy(layout), boundary};
+    auto velocity = grid.make_velocity();
+    const auto p = [&] (int i, int j)
+    {
+        if (channel)
+            return 1 - (i + 0.5) / nx;
+        return std::cos(2 * std::numbers::pi * (i + 0.5) /
+                        nx) *
+               std::sin(2 * std::numbers::pi * (j + 0.5) /
+                        ny);
+    };
+    for (const auto component : {horizontal, vertical})
+    {
+        const auto &face = grid.faces(component);
+        for (int j = 0; j < face.extent.height; ++j)
+            for (int i = 0; i < face.extent.width; ++i)
+            {
+                const auto role = face.role(i, j);
+                if (role == FaceRole::interior ||
+                    role == FaceRole::periodic)
+                    velocity[component][face.index(i, j)] =
+                        factor *
+                        (p(i, j) -
+                         p(i - (component == horizontal),
+                           j - (component == vertical))) /
+                        (component == horizontal ? dx : dy);
+                else if (role == FaceRole::outlet)
+                    velocity[component][face.index(i, j)] =
+                        -factor * p(i - 1, j) * 2 / dx;
+            }
+    }
+    PressureProjection projection(grid, method);
+    const auto report =
+        projection.apply(velocity, factor, 500);
+    check(report.converged && report.after.maximum_abs <=
+                                  report.tolerance_per_s,
+          "mixed boundary or periodic pressure projection");
+    write(velocity);
+    std::vector<double> pressure(layout.cells());
+    projection.add_correction(pressure);
+    for (const double value : pressure)
+        std::cout << value << ' ';
+    std::cout << '\n';
+}
+
+void reject_blocked_channel ()
+{
+    const GridLayout layout({5, 4}, {5, 4});
+    std::vector<std::uint8_t> mask(layout.cells(), 0);
+    for (int j = 0; j < 4; ++j)
+        mask[layout.cell(2, j)] = 1;
+    Boundary boundary;
+    boundary.channel = true;
+    const Grid grid(Occupancy(layout, mask), boundary);
+    bool rejected = false;
+    try
+    {
+        const PressureProjection projection(
+            grid, Preconditioner::multigrid
+        );
+    }
+    catch (const ConfigurationError &error)
+    {
+        rejected = std::string_view(error.what())
+                       .find("has no pressure outlet") !=
+                   std::string_view::npos;
+    }
+    check(rejected,
+          "inlet-fed component with no outlet must be "
+          "rejected");
+    std::cout << "Disconnected inlet region rejected\n";
+}
+
+void project_mask (
+    Preconditioner method = Preconditioner::jacobi
+)
 {
     const GridLayout layout({7, 6}, {3.5, 1.8});
     std::vector<std::uint8_t> mask(layout.cells());
@@ -118,15 +225,15 @@ void project_mask ()
     for (const auto component : {horizontal, vertical})
     {
         const auto &faces = grid.faces(component);
-        for (std::size_t i = 0; i < faces.open.size(); ++i)
-            if (faces.open[i])
+        for (std::size_t i = 0; i < faces.roles.size(); ++i)
+            if (faces.roles[i] != FaceRole::wall)
                 velocity[component][i] =
                     std::sin(0.71 * i +
                              static_cast<int>(component)) *
                     0.15;
     }
     write(velocity);
-    PressureProjection projection(grid);
+    PressureProjection projection(grid, method);
     const auto report =
         projection.apply(velocity, 0.025, 100);
     check(report.converged && report.iterations > 0,
@@ -184,6 +291,22 @@ int main (
         manufactured_pressure();
     else if (name == "projection")
         project_mask();
+    else if (name == "projection-multigrid")
+        project_mask(Preconditioner::multigrid);
+    else if (name == "seam-transport")
+        seam_transport();
+    else if (name == "channel-jacobi")
+        boundary_projection(true, Preconditioner::jacobi);
+    else if (name == "channel-multigrid")
+        boundary_projection(true,
+                            Preconditioner::multigrid);
+    else if (name == "seam-jacobi")
+        boundary_projection(false, Preconditioner::jacobi);
+    else if (name == "seam-multigrid")
+        boundary_projection(false,
+                            Preconditioner::multigrid);
+    else if (name == "blocked-channel")
+        reject_blocked_channel();
     else if (name == "failed-step")
         failed_step();
     else

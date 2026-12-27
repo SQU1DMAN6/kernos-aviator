@@ -9,6 +9,7 @@ import sys
 import time
 
 app, folder = sys.argv[1], Path(sys.argv[2])
+scenario = sys.argv[3:]
 environment = {**os.environ, "SDL_VIDEO_DRIVER": "x11"}
 xlib = c.CDLL("libX11.so.6")
 Display, Window = c.c_void_p, c.c_ulong
@@ -78,7 +79,7 @@ if not display:
 log = folder / "desktop-events.jsonl"
 snapshot = folder / "desktop-final.json"
 recording = None
-process = subprocess.Popen([app, "--diagnostics", log, "--snapshot", snapshot],
+process = subprocess.Popen([app, *scenario, "--diagnostics", log, "--snapshot", snapshot],
                            env=environment)
 try:
     for _ in range(60):
@@ -133,7 +134,7 @@ resized = [event for event in view_frames if all(abs(value - target) <= 2
 assert len(resized) >= 5 and len({event["step"] for event in resized[-5:]}) == 1
 steps = json.loads(snapshot.read_text())["step"]
 reference = folder / "desktop-headless-reference.json"
-subprocess.run([app, "--headless", "--steps", str(steps), "--snapshot", reference],
+subprocess.run([app, *scenario, "--headless", "--steps", str(steps), "--snapshot", reference],
                check=True)
 assert snapshot.read_bytes() == reference.read_bytes()
 print(f"All modes, paused resize, clean exit and identical headless state after {steps} steps")

@@ -35,7 +35,8 @@ int main ()
         for (std::size_t i = 0;
              i < velocity[component].size();
              ++i)
-            check(masked.faces(component).open[i] ||
+            check(masked.faces(component).roles[i] !=
+                          FaceRole::wall ||
                       velocity[component][i] == 0,
                   "blocked face is impermeable");
     const auto sample =

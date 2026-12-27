@@ -19,8 +19,10 @@ flowchart LR
 
 The solver owns velocity, pressure and preallocated timestep workspaces. It
 commits the new velocity, pressure and step count only after the pressure
-projection and numerical checks pass. The pressure graph and preconditioner
-are derived once from the immutable occupancy. GUI timing and input are outside
+projection and numerical checks pass. The pressure graph and preconditioner are built once from occupancy and face
+roles. A face may be solid, interior, an inlet, a pressure outlet or a periodic
+seam. Transport and pressure correction share this topology. The physical
+normal at a periodic seam has one stored velocity. GUI timing and input are outside
 the solver. The window caps catch-up at four steps per frame and logs discarded
 wall-clock backlog. All accepted simulation steps use the configured timestep.
 
@@ -39,10 +41,21 @@ allocation entirely.
 
 ## Developer outputs
 
+JSON Lines and snapshots declare `schema_version: 2`. JSON Lines record the
+boundary types, scenario, solver and units alongside the existing events.
+
 - `--diagnostics PATH` writes one JSON record per line. The run event records
   parameters and backend. Initial and step events include acceptance, time,
   velocity, Courant number, pressure convergence, residual, divergence,
-  timing and solver workspace bytes. Frame events report view, window
+  timing and solver workspace bytes. `pressure_initial_residual_pa_m2` and
+  `pressure_final_residual_pa_m2` describe the pressure equation.
+  `divergence_max_per_s` is measured from corrected velocities. The old
+  `residual_pa_m2` retains its divergence-equivalent interpretation on
+  successful projections. Phase timing covers pressure topology creation,
+  operator applications, preconditioner work and CG vector operations.
+  Channel events include inlet and outlet volume flux per depth in m²/s,
+  signed and absolute imbalance, backflow magnitude and width, consecutive
+  backflow steps, and pressure variation in the last interior column. Frame events report view, window
   dimensions, rendering, presentation, total work and dropped wall time.
   A failure record contains the last accepted step number and marks the
   attempt as rejected. Unavailable divergence or non-finite values use JSON
@@ -50,8 +63,14 @@ allocation entirely.
 - `--snapshot PATH` writes grid dimensions, spacings, accepted time and the
   flattened occupancy, face velocities and cell pressures in JSON. Arrays
   use x-fast row-major storage. Velocity is in m/s and pressure is in Pa
-  relative to its component mean. Solid pressure entries use zero as a
-  storage placeholder.
+  relative to its component mean or the prescribed outlet pressure for an
+  anchored component. The snapshot records that outlet reference in Pa,
+  plus the grid, timestep, density, viscosity, scenario and preconditioner.
+  `u_extent` and `v_extent` are [width, height]. The arrays preserve the
+  original `(nx + 1) × ny` and `nx × (ny + 1)` shapes, with the final seam
+  sample copied from the first for a periodic direction. Solid pressure entries use zero as a
+  storage placeholder. A numerical failure after initialisation can export
+  the last accepted state through the requested snapshot path.
 - `--frame PATH` writes a P6 RGB PPM of the last rendered state. The interactive
   output contains the most recently presented framebuffer. In headless runs
   it renders the final accepted step.

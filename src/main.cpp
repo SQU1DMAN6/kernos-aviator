@@ -178,14 +178,17 @@ int run (
             show_window(config, solver, diagnostics);
 #endif
     }
-    catch (const NumericalError &)
+    catch (const NumericalError &error)
     {
-        diagnostics.step(solver, "failure");
+        diagnostics.step(solver, "failure", error.what());
         diagnostics.close();
+        if (solver.initialised() &&
+            !config.snapshot.empty())
+            save_snapshot(config.snapshot, solver, config);
         throw;
     }
     if (!config.snapshot.empty())
-        save_snapshot(config.snapshot, solver);
+        save_snapshot(config.snapshot, solver, config);
     diagnostics.close();
     const auto &report = solver.report();
     std::cout << "Accepted " << solver.steps()

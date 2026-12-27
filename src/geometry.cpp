@@ -186,8 +186,20 @@ Rect Viewport::pixels () const
     return {left, top, right - left, bottom - top};
 }
 
+int wrap_index (
+    int index, int size
+)
+{
+    const int remainder = index % size;
+    return remainder < 0 ? remainder + size : remainder;
+}
+
 Trace trace_segment (
-    const Occupancy &occupancy, Vec2 from, Vec2 to
+    const Occupancy &occupancy,
+    Vec2 from,
+    Vec2 to,
+    bool periodic_x,
+    bool periodic_y
 )
 {
     if (!finite(from) || !finite(to))
@@ -198,11 +210,27 @@ Trace trace_segment (
     const auto [nx, ny] = layout.extent();
     if (!finite(a) || !finite(b))
         return {from, TraceEnd::invalid};
-    if (a.x < 0 || a.y < 0 || a.x >= nx || a.y >= ny)
+    if ((!periodic_x && (a.x < 0 || a.x >= nx)) ||
+        (!periodic_y && (a.y < 0 || a.y >= ny)))
         return {from, TraceEnd::outside};
-    int i = static_cast<int>(a.x);
-    int j = static_cast<int>(a.y);
-    if (!occupancy.fluid(i, j))
+    // Transport candidates cross only a few cells in a
+    // stable timestep. Bound periodic traces before
+    // converting coordinates to integer indices.
+    if ((periodic_x && (std::abs(a.x) > 2 * nx ||
+                        std::abs(b.x) > 3 * nx)) ||
+        (periodic_y && (std::abs(a.y) > 2 * ny ||
+                        std::abs(b.y) > 3 * ny)))
+        return {from, TraceEnd::invalid};
+    const auto fluid = [&] (int x, int y)
+    {
+        return occupancy.fluid(
+            periodic_x ? wrap_index(x, nx) : x,
+            periodic_y ? wrap_index(y, ny) : y
+        );
+    };
+    int i = static_cast<int>(std::floor(a.x));
+    int j = static_cast<int>(std::floor(a.y));
+    if (!fluid(i, j))
         return {from, TraceEnd::solid};
 
     const double dx = b.x - a.x;
@@ -228,12 +256,12 @@ Trace trace_segment (
         const int next_j = j + (cross_y ? sy : 0);
         const Vec2 point{std::lerp(from.x, to.x, time),
                          std::lerp(from.y, to.y, time)};
-        if (!layout.contains(next_i, next_j))
+        if ((!periodic_x && (next_i < 0 || next_i >= nx)) ||
+            (!periodic_y && (next_j < 0 || next_j >= ny)))
             return {point, TraceEnd::outside};
-        if (!occupancy.fluid(next_i, next_j) ||
+        if (!fluid(next_i, next_j) ||
             (cross_x && cross_y &&
-             (!occupancy.fluid(next_i, j) ||
-              !occupancy.fluid(i, next_j))))
+             (!fluid(next_i, j) || !fluid(i, next_j))))
             return {point, TraceEnd::solid};
         i = next_i;
         j = next_j;

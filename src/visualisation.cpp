@@ -1,5 +1,7 @@
 #include "aviator/visualisation.hpp"
 
+#include "aviator/font.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -20,89 +22,16 @@ constexpr Colour contact{255, 181, 95};
 constexpr Colour exited{140, 172, 255};
 constexpr Colour invalid{251, 109, 133};
 
-constexpr std::array<std::uint64_t, 46> glyphs{
-    0b01110'10001'10001'11111'10001'10001'10001ULL, // A
-    0b11110'10001'10001'11110'10001'10001'11110ULL,
-    0b01110'10001'10000'10000'10000'10001'01110ULL,
-    0b11110'10001'10001'10001'10001'10001'11110ULL,
-    0b11111'10000'10000'11110'10000'10000'11111ULL,
-    0b11111'10000'10000'11110'10000'10000'10000ULL,
-    0b01110'10001'10000'10111'10001'10001'01110ULL,
-    0b10001'10001'10001'11111'10001'10001'10001ULL,
-    0b01110'00100'00100'00100'00100'00100'01110ULL,
-    0b00111'00010'00010'00010'10010'10010'01100ULL,
-    0b10001'10010'10100'11000'10100'10010'10001ULL,
-    0b10000'10000'10000'10000'10000'10000'11111ULL,
-    0b10001'11011'10101'10101'10001'10001'10001ULL,
-    0b10001'11001'10101'10011'10001'10001'10001ULL,
-    0b01110'10001'10001'10001'10001'10001'01110ULL,
-    0b11110'10001'10001'11110'10000'10000'10000ULL,
-    0b01110'10001'10001'10001'10101'10010'01101ULL,
-    0b11110'10001'10001'11110'10100'10010'10001ULL,
-    0b01111'10000'10000'01110'00001'00001'11110ULL,
-    0b11111'00100'00100'00100'00100'00100'00100ULL,
-    0b10001'10001'10001'10001'10001'10001'01110ULL,
-    0b10001'10001'10001'10001'10001'01010'00100ULL,
-    0b10001'10001'10001'10101'10101'11011'10001ULL,
-    0b10001'10001'01010'00100'01010'10001'10001ULL,
-    0b10001'10001'01010'00100'00100'00100'00100ULL,
-    0b11111'00001'00010'00100'01000'10000'11111ULL,
-    0b01110'10001'10011'10101'11001'10001'01110ULL, // 0
-    0b00100'01100'00100'00100'00100'00100'01110ULL,
-    0b01110'10001'00001'00010'00100'01000'11111ULL,
-    0b11110'00001'00001'01110'00001'00001'11110ULL,
-    0b00010'00110'01010'10010'11111'00010'00010ULL,
-    0b11111'10000'10000'11110'00001'00001'11110ULL,
-    0b01110'10000'10000'11110'10001'10001'01110ULL,
-    0b11111'00001'00010'00100'01000'01000'01000ULL,
-    0b01110'10001'10001'01110'10001'10001'01110ULL,
-    0b01110'10001'10001'01111'00001'00001'01110ULL,
-    0b00000'00000'00000'00000'00000'00110'00110ULL, // .
-    0b00000'00000'00000'01110'00000'00000'00000ULL,
-    0b00000'00100'00100'11111'00100'00100'00000ULL,
-    0b00001'00001'00010'00100'01000'10000'10000ULL,
-    0b00000'00110'00110'00000'00110'00110'00000ULL,
-    0b01110'01000'01000'01000'01000'01000'01110ULL,
-    0b01110'00010'00010'00010'00010'00010'01110ULL,
-    0b00000'00000'11111'00000'11111'00000'00000ULL,
-    0b00000'00000'00000'00000'00000'00110'00100ULL,
-    0};
-constexpr std::string_view letters =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-+/:[]=, ";
-
 void text (
     Framebuffer &frame,
     int x,
     int y,
     std::string_view value,
     Colour colour,
-    int scale
+    BitmapFont font = BitmapFont::kernos_8x16
 )
 {
-    for (char c : value)
-    {
-        if (c >= 'a' && c <= 'z')
-            c = static_cast<char>(c - 'a' + 'A');
-        const auto index = letters.find(c);
-        if (index != std::string_view::npos)
-        {
-            const auto bits = glyphs[index];
-            for (int row = 0; row < 7; ++row)
-            {
-                const unsigned pattern =
-                    (bits >> (5 * (6 - row))) & 31;
-                for (int col = 0; col < 5; ++col)
-                    if (pattern & (16U >> col))
-                        frame.rectangle({x + col * scale,
-                                         y + row * scale,
-                                         scale,
-                                         scale},
-                                        colour,
-                                        true);
-            }
-        }
-        x += 6 * scale;
-    }
+    draw_text(frame, x, y, value, {font, colour, {}});
 }
 
 Colour between (
@@ -221,6 +150,18 @@ void draw_field (
         }
 }
 
+double arrow_length (
+    const Grid &grid,
+    const Viewport &viewport,
+    const Configuration &config
+)
+{
+    const auto [dx, dy] = grid.layout().spacing();
+    return std::min(0.85 * std::min(dx, dy) *
+                        config.vector_interval,
+                    80 / viewport.scale());
+}
+
 void draw_vectors (
     Framebuffer &frame,
     const Viewport &viewport,
@@ -230,9 +171,9 @@ void draw_vectors (
 {
     const auto &grid = solver.grid();
     const auto [nx, ny] = grid.layout().extent();
-    const auto [dx, dy] = grid.layout().spacing();
     const int interval = config.vector_interval;
-    const double spacing = std::min(dx, dy) * interval;
+    const double maximum_length =
+        arrow_length(grid, viewport, config);
     for (int j = interval / 2; j < ny; j += interval)
         for (int i = interval / 2; i < nx; i += interval)
         {
@@ -245,7 +186,7 @@ void draw_vectors (
             if (speed <= 1e-10)
                 continue;
             const double length =
-                spacing * 0.85 *
+                maximum_length *
                 std::min(1.0, speed / config.speed_range);
             const auto trace = trace_segment(
                 grid.occupancy(),
@@ -342,128 +283,175 @@ void diagnostics (
     Rect bounds,
     View view,
     FrameStatus status,
-    int scale
+    int vector_pixels
 )
 {
     frame.rectangle(bounds, panel, true);
     frame.rectangle(bounds, border, false);
-    const int left = bounds.x + 8 * scale;
-    const int span = bounds.width - 16 * scale;
-    int y = bounds.y + 10 * scale;
+    const int left = bounds.x + 12;
+    const int span = bounds.width - 24;
+    int y = bounds.y + 10;
+    int bottom = bounds.y + bounds.height - 8;
     const auto &report = solver.report();
     const auto &p = report.projection;
     const auto grid = solver.grid().layout().extent();
-    char value[64];
+    char value[72];
 
-    const auto label = [&] (std::string_view title)
-    {
-        text(frame, left, y, title, muted, scale);
-        y += 10 * scale;
-    };
     const auto line = [&] (std::string_view content,
                            Colour colour = paper)
     {
-        text(frame, left, y, content, colour, scale);
-        y += 12 * scale;
-    };
-    const auto section = [&] (std::string_view content)
-    {
-        text(frame, left, y, content, accent, scale);
-        y += 14 * scale;
+        if (y + 16 <= bottom)
+            text(frame, left, y, content, colour);
+        y += 20;
     };
     const auto divider = [&]
     {
-        y += 3 * scale;
-        frame.horizontal(left, left + span - 1, y, border);
-        y += 10 * scale;
+        y += 3;
+        if (y <= bottom)
+            frame.horizontal(
+                left, left + span - 1, y, border
+            );
+        y += 11;
     };
 
-    section("SIMULATION");
-    label("TIME / STEP");
-    std::snprintf(value,
-                  sizeof(value),
-                  "%.2f S / %.0f MS",
-                  solver.time(),
-                  config.dt * 1000);
-    line(value);
-    label("GRID / MAX SPEED");
-    std::snprintf(value,
-                  sizeof(value),
-                  "%dX%d / %.3f",
-                  grid.width,
-                  grid.height,
-                  report.maximum_speed);
-    line(value);
-    label("SPEED IN M/S");
-    divider();
-
-    section("PRESSURE SOLVE");
-    label("MEAN / MAX DIV 1/S");
-    std::snprintf(value,
-                  sizeof(value),
-                  "%.1E / %.1E",
-                  p.after.mean_abs,
-                  p.after.maximum_abs);
-    line(value);
-    std::snprintf(value,
-                  sizeof(value),
-                  "%d ITER / %s",
-                  p.iterations,
-                  p.converged ? "OK" : "FAILED");
-    line(value, p.converged ? accent : invalid);
-    divider();
-
-    section("PRESENTATION");
-    if (status.presented)
-    {
-        std::snprintf(value,
-                      sizeof(value),
-                      "%.0f FPS / %.1f MS",
-                      status.frames_per_second,
-                      status.frame_ms);
-        line(value);
-    }
-    else
-        line("FRAME CAPTURE", muted);
-    line(status.paused ? "PAUSED" : "FIXED TIMESTEP",
-         muted);
-    divider();
-
-    if (view == View::pressure)
-        section("RELATIVE PRESSURE");
-    else
-        section("SPEED");
-    for (int i = 0; i < span; ++i)
-    {
-        const double t =
-            static_cast<double>(i) / std::max(1, span - 1);
-        frame.vertical(y,
-                       y + 5 * scale,
-                       left + i,
-                       view == View::pressure
-                           ? pressure_colour(2 * t - 1)
-                           : speed_colour(t));
-    }
-    y += 9 * scale;
+    line(view == View::pressure ? "Relative pressure (Pa)"
+                                : "Air speed (m/s)",
+         accent);
+    if (y + 10 <= bottom)
+        for (int i = 0; i < span; ++i)
+        {
+            const double t = static_cast<double>(i) /
+                             std::max(1, span - 1);
+            frame.vertical(y,
+                           y + 9,
+                           left + i,
+                           view == View::pressure
+                               ? pressure_colour(2 * t - 1)
+                               : speed_colour(t));
+        }
+    y += 14;
     if (view == View::pressure)
         std::snprintf(value,
                       sizeof(value),
-                      "-%.3G TO +%.3G PA",
-                      config.pressure_range,
+                      "%-.3g     0     %+.3g",
+                      -config.pressure_range,
                       config.pressure_range);
     else
         std::snprintf(value,
                       sizeof(value),
-                      "0 TO %.3G M/S",
+                      "0  to  %.3g m/s",
                       config.speed_range);
     line(value);
+
+    if (view == View::vectors)
+    {
+        line("Velocity vectors", accent);
+        line("Arrow points with flow");
+        if (y + 16 <= bottom)
+        {
+            frame.horizontal(
+                left, left + vector_pixels, y + 8, paper
+            );
+            frame.line(left + vector_pixels - 5,
+                       y + 4,
+                       left + vector_pixels,
+                       y + 8,
+                       paper);
+            frame.line(left + vector_pixels - 5,
+                       y + 12,
+                       left + vector_pixels,
+                       y + 8,
+                       paper);
+        }
+        y += 20;
+        std::snprintf(value,
+                      sizeof(value),
+                      "Full arrow = %.3g m/s",
+                      config.speed_range);
+        line(value);
+        line("Capped at scale limit", muted);
+        line("Trimmed at walls", muted);
+    }
     if (view == View::streamlines)
     {
-        line("  SOLID CONTACT", contact);
-        line("  DOMAIN EXIT", exited);
-        line("  INVALID SAMPLE", invalid);
+        line("Instantaneous flow lines", accent);
+        line("Solid contact", contact);
+        line("Domain exit", exited);
+        line("Invalid sample", invalid);
     }
+    divider();
+
+    if (const auto &flow = report.channel)
+    {
+        line("Volume flux per depth", accent);
+        std::snprintf(value,
+                      sizeof(value),
+                      "In  %.4f m2/s",
+                      flow->inlet_flux);
+        line(value);
+        std::snprintf(value,
+                      sizeof(value),
+                      "Out %.4f m2/s",
+                      flow->outlet_flux);
+        line(value);
+        if (flow->backflow_steps)
+        {
+            std::snprintf(value,
+                          sizeof(value),
+                          "Backflow %.3g m2/s",
+                          flow->backflow);
+            line(value, contact);
+        }
+        divider();
+    }
+
+    line("Numerical diagnostics", accent);
+    std::snprintf(value,
+                  sizeof(value),
+                  "Peak speed %.3f m/s",
+                  report.maximum_speed);
+    line(value);
+    std::snprintf(value,
+                  sizeof(value),
+                  "%.2f s  |  dt %.3g s",
+                  solver.time(),
+                  config.dt);
+    line(value);
+    std::snprintf(value,
+                  sizeof(value),
+                  "Grid %d x %d",
+                  grid.width,
+                  grid.height);
+    line(value);
+    std::snprintf(value,
+                  sizeof(value),
+                  "Max div %.2e 1/s",
+                  p.after.maximum_abs);
+    line(value);
+    std::snprintf(value,
+                  sizeof(value),
+                  "Mean div %.2e 1/s",
+                  p.after.mean_abs);
+    line(value);
+    std::snprintf(value,
+                  sizeof(value),
+                  "Pressure %d iter / %s",
+                  p.iterations,
+                  p.converged ? "OK" : "failed");
+    line(value, p.converged ? paper : invalid);
+    if (status.presented)
+    {
+        std::snprintf(value,
+                      sizeof(value),
+                      "%.0f fps  |  %.1f ms",
+                      status.frames_per_second,
+                      status.frame_ms);
+        line(value, muted);
+    }
+    line(status.paused ? "Paused" : "Fixed timestep",
+         muted);
 }
+
 } // namespace
 
 Trace streamline_step (
@@ -520,14 +508,12 @@ void Visualisation::draw (
 {
     const auto [width, height] = frame.extent();
     frame.clear(background);
-    const int scale = std::clamp(
-        std::min(width / 545, height / 350), 1, 3
-    );
-    const bool hud = width >= 540 && height >= 350;
-    const int margin = hud ? 12 * scale : 0;
-    const int panel_width = hud ? 128 * scale : 0;
-    const int gap = hud ? 8 * scale : 0;
-    const int top = hud ? 48 * scale : 0;
+    const bool hud = width >= 600 && height >= 340;
+    const int margin = hud ? 16 : 0;
+    const int panel_width =
+        hud ? std::clamp(width / 4, 228, 300) : 0;
+    const int gap = hud ? 12 : 0;
+    const int top = hud ? 86 : 0;
     const int plot_width =
         width - 2 * margin - gap - panel_width;
     const int plot_height = height - top - margin;
@@ -556,60 +542,101 @@ void Visualisation::draw (
 
     text(frame,
          margin,
-         9 * scale,
-         "KERNOS AVIATOR",
+         10,
+         "Kernos Aviator",
          paper,
-         2 * scale);
+         BitmapFont::kernos_16x32);
     text(frame,
-         margin + 177 * scale,
-         14 * scale,
-         config_.cylinder ? "ENCLOSED CYLINDER FLOW"
-                          : "ENCLOSED FLOW",
-         muted,
-         scale);
+         margin + 244,
+         19,
+         config_.boundary.channel
+             ? (config_.cylinder ? "Sustained cylinder flow"
+                                 : "Unobstructed channel")
+             : (config_.cylinder ? "Enclosed cylinder flow"
+                                 : "Enclosed flow"),
+         muted);
 
-    constexpr std::array labels{"1 VELOCITY",
-                                "2 VECTORS",
-                                "3 STREAMLINES",
-                                "4 PRESSURE"};
+    constexpr std::array labels{"1 Air speed",
+                                "2 Velocity vectors",
+                                "3 Streamlines",
+                                "4 Pressure"};
     int x = margin;
     for (std::size_t i = 0; i < labels.size(); ++i)
     {
         const int size =
-            (static_cast<int>(
-                 std::string_view(labels[i]).size()
-             ) * 6 +
-             12) *
-            scale;
+            static_cast<int>(
+                std::string_view(labels[i]).size()
+            ) * 8 +
+            16;
         const bool selected =
             static_cast<std::size_t>(view) == i;
-        frame.rectangle({x, 30 * scale, size, 14 * scale},
+        frame.rectangle({x, 50, size, 26},
                         selected ? accent : panel,
                         true);
         text(frame,
-             x + 6 * scale,
-             33 * scale,
+             x + 8,
+             55,
              labels[i],
-             selected ? background : muted,
-             scale);
-        x += size + 4 * scale;
+             selected ? background : muted);
+        x += size + 6;
     }
-    text(frame,
-         width - 132 * scale,
-         34 * scale,
-         "SPACE PAUSE  ESC EXIT",
-         muted,
-         scale);
+    if (width > x + 184)
+        text(frame,
+             width - 184,
+             55,
+             "Space pause  Esc exit",
+             muted);
 
-    diagnostics(frame,
-                solver,
-                config_,
-                {margin + plot_width + gap,
-                 top,
-                 panel_width,
-                 plot_height},
-                view,
-                status,
-                scale);
+    if (config_.boundary.channel)
+    {
+        const auto field = viewport.pixels();
+        if (field.y - top >= 44 && field.width >= 360)
+        {
+            frame.vertical(field.y,
+                           field.y + field.height - 1,
+                           field.x,
+                           accent);
+            frame.vertical(field.y,
+                           field.y + field.height - 1,
+                           field.x + field.width - 1,
+                           exited);
+            text(frame,
+                 field.x + 4,
+                 field.y - 24,
+                 "Inlet",
+                 accent);
+            text(frame,
+                 field.x + field.width - 56,
+                 field.y - 24,
+                 "Outlet",
+                 exited);
+            text(frame,
+                 field.x + (field.width - 160) / 2,
+                 field.y - 24,
+                 "Stationary wall",
+                 muted);
+            text(frame,
+                 field.x + (field.width - 160) / 2,
+                 field.y + field.height + 8,
+                 "Stationary wall",
+                 muted);
+        }
+    }
+    const int arrow_pixels = static_cast<int>(std::lround(
+        arrow_length(solver.grid(), viewport, config_) *
+        viewport.scale()
+    ));
+    diagnostics(
+        frame,
+        solver,
+        config_,
+        {margin + plot_width + gap,
+         top,
+         panel_width,
+         plot_height},
+        view,
+        status,
+        std::clamp(arrow_pixels, 1, panel_width - 26)
+    );
 }
 } // namespace aviator

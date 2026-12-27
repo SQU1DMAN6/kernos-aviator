@@ -1,6 +1,8 @@
 // Generated from KernosTerminal16x32.psf by
 // tools/psf_to_c.py.
 
+#include <stdint.h>
+
 const uint8_t kernos_font16x32[256][64] = {
     {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
