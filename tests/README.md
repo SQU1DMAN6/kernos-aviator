@@ -1,0 +1,74 @@
+# Reproduce the milestone checks
+
+Use Python with NumPy for the numerical suites and Matplotlib for plots.
+Set `PYTHON` on the Make command line to select a virtual environment.
+
+```sh
+python3 -m venv build/test-venv
+build/test-venv/bin/python -m pip install -r tests/requirements.txt
+make -j CONFIG=debug PYTHON=build/test-venv/bin/python test
+```
+
+`make test` covers command-line validation, framebuffer drawing and presentation,
+geometry, staggered indexing and wall faces, independent numerical probes,
+and a reproducible cylinder regression. Numerical tests use an analytic
+periodic translation, a discrete viscous eigenmode with a continuum
+comparison, manufactured pressure recovery, and an independent dense
+face-incidence least-squares projection. The periodic sampler case lives in the test harness. The
+cylinder test compares a 64 × 36 grid at 0.02 s with 128 × 72 at 0.005 s
+after the same 0.5 s of simulation.
+
+```sh
+make -j test
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 make -j CONFIG=sanitisers test
+make -j CONFIG=headless test
+```
+
+## Desktop verification
+
+On an accessible X11 session, including Xwayland, run the framebuffer test
+using the real backend, then replay the application. The replay uses xprop
+to locate the window by the launched process ID and directs keyboard and
+resize events to that window. It captures only that window with ImageMagick
+and FFmpeg. The replay checks all modes, pause during resize, a clean exit
+and an exact headless snapshot at the same step count.
+
+```sh
+make -j test
+mkdir -p evidence/0.0.1/001-F
+SDL_VIDEO_DRIVER=x11 build/release/test_graphics
+python3 tests/desktop.py build/release/kernos-aviator evidence/0.0.1/001-F
+```
+
+For the live framebuffer test on a native Wayland session, run
+`SDL_VIDEO_DRIVER=wayland build/release/test_graphics`. The capture replay
+uses X11 window IDs and requires the X11 backend.
+
+## Benchmarks
+
+Run the scaling test in Release on an idle host and record the CPU, OS,
+toolchain and display backend. Solver scaling uses three runs per grid,
+each with five warm-up and twenty measured steps. The script derives the
+timestep from the grid spacings and stability limits, records per-step JSON
+and exports CSV and a plot. Solver bytes count the persistent buffer capacities. The optional memory run
+samples the application process’s Linux VmHWM during five steps. The scaling
+CSV also records the child accounting high-water value, which can inherit
+a floor from the driver process.
+
+```sh
+make -j benchmarks
+mkdir -p evidence/0.0.1/001-G
+build/release/framebuffer_benchmark > evidence/0.0.1/001-G/framebuffer-primitives.csv
+python3 tests/benchmark.py build/release/kernos-aviator evidence/0.0.1/001-G
+python3 tests/benchmark.py --memory build/release/kernos-aviator evidence/0.0.1/001-G
+python3 tests/plot_cylinder.py build/release/kernos-aviator evidence/0.0.1/001-G
+SDL_VIDEO_DRIVER=x11 build/release/kernos-aviator --steps 120 \
+  --diagnostics evidence/0.0.1/001-G/window-x11.jsonl
+python3 tests/benchmark.py --frames evidence/0.0.1/001-G/window-x11.jsonl evidence/0.0.1/001-G
+```
+
+Frame work includes fixed steps processed that frame, rendering and
+presentation. It excludes the sleep used to pace presentation. The
+reference targets are 15 ms p95 for a solver step and 33.3 ms p95 for
+total frame work at the default 1280 × 720 framebuffer. The reported
+window backend identifies the measured presentation path.

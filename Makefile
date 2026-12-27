@@ -1,0 +1,92 @@
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+CONFIG ?= release
+PYTHON ?= python3
+PKG_CONFIG ?= pkg-config
+ifeq ($(origin CXX),default)
+CXX := clang++
+endif
+CXX ?= clang++
+
+ifeq ($(CONFIG),release)
+mode_flags := -O3 -DNDEBUG
+else ifeq ($(CONFIG),debug)
+mode_flags := -O0 -g
+else ifeq ($(CONFIG),sanitisers)
+sanitiser_flags := -fsanitize=address,undefined
+mode_flags := -O0 -g $(sanitiser_flags) -fno-omit-frame-pointer
+else ifeq ($(CONFIG),headless)
+mode_flags := -O3 -DNDEBUG
+else
+$(error Unknown CONFIG '$(CONFIG)'. Choose release, debug, sanitisers or headless)
+endif
+
+build_dir := build/$(CONFIG)
+app := $(build_dir)/kernos-aviator
+core_objects := $(addprefix $(build_dir)/src/,configuration.o geometry.o)
+fluid_objects := $(core_objects) $(addprefix $(build_dir)/src/,grid.o solver.o)
+graphics_objects := $(build_dir)/src/framebuffer.o $(build_dir)/src/configuration.o
+visualisation_objects := $(fluid_objects) $(build_dir)/src/framebuffer.o $(build_dir)/src/visualisation.o
+app_objects := $(addprefix $(build_dir)/src/,main.o output.o) $(visualisation_objects)
+
+ifneq ($(CONFIG),headless)
+window := ON
+window_objects := $(build_dir)/src/window.o
+app_objects += $(window_objects)
+sdl_cflags = $(shell $(PKG_CONFIG) --cflags sdl3)
+sdl_libs = $(shell $(PKG_CONFIG) --libs sdl3)
+
+$(build_dir)/src/main.o $(build_dir)/src/window.o $(build_dir)/tests/graphics.o: private window_cppflags = -DAVIATOR_WINDOW $(sdl_cflags)
+$(build_dir)/src/main.o $(build_dir)/src/window.o $(build_dir)/tests/graphics.o: | check-sdl
+$(app) $(build_dir)/test_graphics: private window_libs = $(sdl_libs)
+else
+window := OFF
+endif
+
+.PHONY: all test benchmarks clean check-compiler check-sdl
+all: $(app)
+
+$(app): $(app_objects)
+$(build_dir)/test_graphics: $(build_dir)/tests/graphics.o $(graphics_objects) $(window_objects)
+$(build_dir)/test_geometry: $(build_dir)/tests/geometry.o $(graphics_objects) $(build_dir)/src/geometry.o
+$(build_dir)/test_grid: $(build_dir)/tests/grid.o $(fluid_objects)
+$(build_dir)/numerical_probe: $(build_dir)/tests/numerical_probe.o $(fluid_objects)
+$(build_dir)/framebuffer_benchmark: $(build_dir)/tests/framebuffer_benchmark.o $(graphics_objects)
+
+test_programs := $(addprefix $(build_dir)/,test_graphics test_geometry test_grid numerical_probe)
+$(app) $(test_programs) $(build_dir)/framebuffer_benchmark:
+	$(CXX) $(LDFLAGS) $(sanitiser_flags) -pthread $^ $(window_libs) $(LDLIBS) -o $@
+
+$(build_dir)/%.o: %.cpp Makefile | check-compiler
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) -Iinclude $(window_cppflags) $(CXXFLAGS) -std=c++20 -Wall -Wextra -Wpedantic -Wshadow $(mode_flags) -pthread -MMD -MP -c $< -o $@
+
+check-compiler:
+	@version="$$($(CXX) --version)" || exit 1; \
+	first_line=$$(printf '%s\n' "$$version" | sed -n '1p'); \
+	case "$$first_line" in \
+	    *"clang version "*) printf '%s\n' "$$first_line" ;; \
+	    *) printf '%s\n' 'Kernos Aviator requires Clang. Set CXX=clang++.' >&2; exit 1 ;; \
+	esac
+
+check-sdl:
+	@$(PKG_CONFIG) --atleast-version=3.2.0 sdl3 || { \
+	    printf '%s\n' 'The window build requires SDL3 development files (3.2.0 or later) and pkg-config.' >&2; \
+	    exit 1; \
+	}
+
+test: $(app) $(test_programs)
+	$(PYTHON) tests/configuration.py $(app)
+	SDL_VIDEO_DRIVER=dummy $(build_dir)/test_graphics
+	$(build_dir)/test_geometry
+	$(build_dir)/test_grid
+	$(PYTHON) tests/numerical.py $(build_dir)/numerical_probe $(app)
+	$(PYTHON) tests/integration.py $(app) $(window)
+
+benchmarks: $(app) $(build_dir)/framebuffer_benchmark
+
+clean:
+	rm -rf -- build
+
+-include $(wildcard $(build_dir)/src/*.d $(build_dir)/tests/*.d)
