@@ -51,3 +51,15 @@ These observations describe the computed low-Reynolds-number transient on the
 The numerical validation for this release covers the channel profile, flux
 balance, pressure projection and outlet sensitivity.
 [Validation figure](../evidence/0.0.2/002-D/channel-validation.png)
+
+## Inspecting the cylinder surface
+
+The surface views zoom in on the same cylinder and retain the run's accepted
+time. **5** colours the cylinder boundary by relative pressure in Pa, and
+**6** colours it by signed tangential shear in Pa. Amber is positive and
+blue is negative. The side panel gives the current colour range. **7** draws
+the outward normals. **8** and **9** show the pressure and viscous tractions
+on the cylinder with separate arrow scales. **0** shows the local total
+traction and a gold arrow for the direction of the integrated force.
+The panel labels the drag (+x) and lift (+y) in N/m of span and gives
+dimensionless coefficients when the flow has a non-zero inlet reference.

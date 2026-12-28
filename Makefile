@@ -29,7 +29,7 @@ endif
 build_dir := build/$(CONFIG)
 app := $(build_dir)/kernos-aviator
 core_objects := $(addprefix $(build_dir)/src/,configuration.o geometry.o)
-fluid_objects := $(core_objects) $(addprefix $(build_dir)/src/,grid.o solver.o pressure_multigrid.o)
+fluid_objects := $(core_objects) $(addprefix $(build_dir)/src/,grid.o solver.o pressure_multigrid.o cut_geometry.o cut_flux.o cut_momentum.o surface.o)
 font_objects := $(addprefix $(build_dir)/src/,font.o fonts/kernos8x16.o fonts/kernos16x32.o)
 graphics_objects := $(build_dir)/src/framebuffer.o $(build_dir)/src/configuration.o
 visualisation_objects := $(fluid_objects) $(build_dir)/src/framebuffer.o $(build_dir)/src/visualisation.o $(font_objects)
@@ -55,11 +55,12 @@ all: $(app)
 $(app): $(app_objects)
 $(build_dir)/test_graphics: $(build_dir)/tests/graphics.o $(graphics_objects) $(font_objects) $(window_objects)
 $(build_dir)/test_geometry: $(build_dir)/tests/geometry.o $(graphics_objects) $(build_dir)/src/geometry.o
+$(build_dir)/test_cut: $(build_dir)/tests/cut.o $(fluid_objects)
 $(build_dir)/test_grid: $(build_dir)/tests/grid.o $(fluid_objects)
 $(build_dir)/numerical_probe: $(build_dir)/tests/numerical_probe.o $(fluid_objects)
 $(build_dir)/framebuffer_benchmark: $(build_dir)/tests/framebuffer_benchmark.o $(graphics_objects)
 
-test_programs := $(addprefix $(build_dir)/,test_graphics test_geometry test_grid numerical_probe)
+test_programs := $(addprefix $(build_dir)/,test_graphics test_geometry test_grid numerical_probe test_cut)
 $(app) $(test_programs) $(build_dir)/framebuffer_benchmark:
 	$(CXX) $(LDFLAGS) $(sanitiser_flags) -pthread $^ $(window_libs) $(LDLIBS) -o $@
 
@@ -97,8 +98,10 @@ test: $(app) $(test_programs)
 	SDL_VIDEO_DRIVER=dummy $(build_dir)/test_graphics
 	$(build_dir)/test_geometry
 	$(build_dir)/test_grid
+	$(build_dir)/test_cut
 	$(PYTHON) tests/numerical.py $(build_dir)/numerical_probe $(app)
 	$(PYTHON) tests/boundaries.py $(app) $(build_dir)/numerical_probe
+	$(PYTHON) tests/cut_channel.py $(app) $(window)
 	$(PYTHON) tests/integration.py $(app) $(window)
 
 benchmarks: $(app) $(build_dir)/framebuffer_benchmark

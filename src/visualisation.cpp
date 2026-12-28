@@ -1,6 +1,7 @@
 #include "aviator/visualisation.hpp"
 
 #include "aviator/font.hpp"
+#include "aviator/surface.hpp"
 
 #include <algorithm>
 #include <array>
@@ -96,6 +97,64 @@ void projected_line (
                colour);
 }
 
+Trace trace_flow (
+    const Grid &grid, Vec2 from, Vec2 to
+)
+{
+    if (const auto *cut = grid.cut_geometry())
+    {
+        const auto &circle = cut->cylinder();
+        const Vec2 start{from.x - circle.centre().x,
+                         from.y - circle.centre().y};
+        const Vec2 delta{to.x - from.x, to.y - from.y};
+        const double a =
+            delta.x * delta.x + delta.y * delta.y;
+        const double b =
+            start.x * delta.x + start.y * delta.y;
+        const double c = start.x * start.x +
+                         start.y * start.y -
+                         circle.radius() * circle.radius();
+        if (c <= 0)
+            return {from, TraceEnd::solid};
+        const double determinant = b * b - a * c;
+        if (a > 0 && b < 0 && determinant >= 0)
+        {
+            const double hit =
+                c / (-b + std::sqrt(determinant));
+            if (hit <= 1)
+                return {{from.x + hit * delta.x,
+                         from.y + hit * delta.y},
+                        TraceEnd::solid};
+        }
+    }
+    return trace_segment(grid.occupancy(), from, to);
+}
+
+void arrow (
+    Framebuffer &frame,
+    const Viewport &viewport,
+    Vec2 point,
+    Vec2 tip,
+    Colour colour
+)
+{
+    projected_line(frame, viewport, point, tip, colour);
+    const Vec2 back{(tip.x - point.x) * .34,
+                    (tip.y - point.y) * .34};
+    projected_line(frame,
+                   viewport,
+                   tip,
+                   {tip.x - back.x + .5 * back.y,
+                    tip.y - back.y - .5 * back.x},
+                   colour);
+    projected_line(frame,
+                   viewport,
+                   tip,
+                   {tip.x - back.x - .5 * back.y,
+                    tip.y - back.y + .5 * back.x},
+                   colour);
+}
+
 void draw_field (
     Framebuffer &frame,
     const Viewport &viewport,
@@ -188,30 +247,13 @@ void draw_vectors (
             const double length =
                 maximum_length *
                 std::min(1.0, speed / config.speed_range);
-            const auto trace = trace_segment(
-                grid.occupancy(),
-                point,
-                {point.x + length * (v.x / speed),
-                 point.y + length * (v.y / speed)}
-            );
-            const auto tip = trace.point;
-            projected_line(
-                frame, viewport, point, tip, paper
-            );
-            const Vec2 back{(tip.x - point.x) * 0.34,
-                            (tip.y - point.y) * 0.34};
-            projected_line(frame,
-                           viewport,
-                           tip,
-                           {tip.x - back.x + 0.5 * back.y,
-                            tip.y - back.y - 0.5 * back.x},
-                           paper);
-            projected_line(frame,
-                           viewport,
-                           tip,
-                           {tip.x - back.x - 0.5 * back.y,
-                            tip.y - back.y + 0.5 * back.x},
-                           paper);
+            const Vec2 tip{point.x + length * v.x / speed,
+                           point.y + length * v.y / speed};
+            arrow(frame,
+                  viewport,
+                  point,
+                  trace_flow(grid, point, tip).point,
+                  paper);
         }
 }
 
@@ -274,6 +316,226 @@ void draw_streamlines (
                 }
             }
         }
+}
+
+void draw_surface (
+    Framebuffer &frame,
+    Rect plot,
+    Rect details,
+    bool hud,
+    const Solver &solver,
+    const Configuration &config,
+    View view
+)
+{
+    const auto loads = measure_surface(solver, config);
+    const std::array titles{"Surface pressure (Pa)",
+                            "Wall shear (Pa)",
+                            "Surface normals",
+                            "Pressure traction (Pa)",
+                            "Viscous traction (Pa)",
+                            "Total traction (Pa)"};
+    const auto title =
+        titles[static_cast<int>(view) -
+               static_cast<int>(View::surface_pressure)];
+    if (loads.samples.empty())
+    {
+        text(frame,
+             plot.x + 12,
+             plot.y + 12,
+             "No cylinder surface",
+             muted);
+        return;
+    }
+    const double size = 4 * config.radius;
+    const Viewport viewport({size, size}, plot);
+    const Vec2 shift{size / 2 - config.centre.x,
+                     size / 2 - config.centre.y};
+    const auto local = [&] (Vec2 point)
+    { return Vec2{point.x + shift.x, point.y + shift.y}; };
+    const auto traction =
+        [view] (const SurfaceSample &sample)
+    {
+        if (view == View::surface_normals)
+            return sample.normal;
+        if (view == View::pressure_traction)
+            return sample.pressure_traction;
+        if (view == View::viscous_traction)
+            return sample.viscous_traction;
+        return sample.total_traction;
+    };
+    const bool scalar = view == View::surface_pressure ||
+                        view == View::surface_shear;
+    const auto value = [view] (const SurfaceSample &sample)
+    {
+        return view == View::surface_pressure
+                   ? sample.pressure
+                   : sample.shear;
+    };
+    double maximum = 0;
+    for (const auto &sample : loads.samples)
+        maximum =
+            std::max(maximum,
+                     scalar
+                         ? std::abs(value(sample))
+                         : std::hypot(traction(sample).x,
+                                      traction(sample).y));
+    const double safe_scale = maximum > 0 ? maximum : 1;
+    if (solver.grid().cut_geometry())
+    {
+        const auto centre =
+            viewport.to_screen(local(config.centre));
+        frame.circle(std::lround(centre.x),
+                     std::lround(centre.y),
+                     std::lround(config.radius *
+                                 viewport.scale()),
+                     solid,
+                     true);
+    }
+    double arrow_spacing = 0;
+    for (const auto &sample : loads.samples)
+    {
+        const auto start = local(sample.start),
+                   end = local(sample.end);
+        if (scalar)
+        {
+            const auto colour =
+                pressure_colour(value(sample) / safe_scale);
+            for (int offset = -1; offset <= 1; ++offset)
+                projected_line(
+                    frame,
+                    viewport,
+                    {start.x + offset * sample.normal.x /
+                                   viewport.scale(),
+                     start.y + offset * sample.normal.y /
+                                   viewport.scale()},
+                    {end.x + offset * sample.normal.x /
+                                 viewport.scale(),
+                     end.y + offset * sample.normal.y /
+                                 viewport.scale()},
+                    colour
+                );
+            continue;
+        }
+        projected_line(frame, viewport, start, end, muted);
+        arrow_spacing += sample.length * viewport.scale();
+        if (arrow_spacing < 11)
+            continue;
+        arrow_spacing = 0;
+        const auto t = traction(sample);
+        const auto p = local(sample.centre);
+        const double scale =
+            .52 * config.radius / safe_scale;
+        arrow(frame,
+              viewport,
+              p,
+              {p.x + t.x * scale, p.y + t.y * scale},
+              accent);
+    }
+    if (view == View::total_force)
+    {
+        const double force =
+            std::hypot(loads.total_force.x,
+                       loads.total_force.y);
+        if (force > 0)
+        {
+            const auto p = local(config.centre);
+            const double scale =
+                .68 * config.radius / force;
+            arrow(frame,
+                  viewport,
+                  p,
+                  {p.x + loads.total_force.x * scale,
+                   p.y + loads.total_force.y * scale},
+                  contact);
+        }
+    }
+    if (!hud)
+        return;
+    frame.rectangle(details, panel, true);
+    frame.rectangle(details, border, false);
+    int y = details.y + 12;
+    const int x = details.x + 12;
+    const auto line = [&] (std::string_view content,
+                           Colour colour = paper)
+    {
+        if (y + 16 <= details.y + details.height - 8)
+            text(frame, x, y, content, colour);
+        y += 21;
+    };
+    char buffer[96];
+    line(title, accent);
+    if (scalar)
+    {
+        const int span = details.width - 24;
+        if (y + 14 <= details.y + details.height)
+            for (int i = 0; i < span; ++i)
+                frame.vertical(y,
+                               y + 12,
+                               x + i,
+                               pressure_colour(
+                                   2.0 * i / (span - 1) - 1
+                               ));
+        y += 20;
+        std::snprintf(buffer,
+                      sizeof(buffer),
+                      "%+.3g    0    %+.3g",
+                      -maximum,
+                      maximum);
+        line(buffer);
+        line(view == View::surface_shear
+                 ? "Positive = anticlockwise"
+                 : (config.boundary.channel
+                        ? "Relative to outlet"
+                        : "Relative to mean"),
+             muted);
+    }
+    else if (view == View::surface_normals)
+        line("Points into fluid");
+    else
+    {
+        std::snprintf(buffer,
+                      sizeof(buffer),
+                      "Full arrow = %.3g Pa",
+                      maximum);
+        line(buffer);
+        line("Traction on the solid", muted);
+    }
+    y += 13;
+    line("Integrated load (N/m)", accent);
+    if (view == View::total_force)
+        line("Gold arrow = resultant", contact);
+    std::snprintf(buffer,
+                  sizeof(buffer),
+                  "Drag (+x) %+.4g",
+                  loads.total_force.x);
+    line(buffer);
+    std::snprintf(buffer,
+                  sizeof(buffer),
+                  "Lift (+y) %+.4g",
+                  loads.total_force.y);
+    line(buffer);
+    if (loads.coefficients)
+    {
+        std::snprintf(buffer,
+                      sizeof(buffer),
+                      "CD %+.4g   CL %+.4g",
+                      loads.coefficients->x,
+                      loads.coefficients->y);
+        line(buffer);
+    }
+    y += 13;
+    line(solver.grid().cut_geometry()
+             ? "Experimental cut-cell"
+             : "Cell-centre geometry",
+         muted);
+    std::snprintf(
+        buffer, sizeof(buffer), "Time %.3f s", solver.time()
+    );
+    line(buffer, muted);
+    line("5 Pressure   6 Shear");
+    line("7 Normals    8 Pressure tr.");
+    line("9 Viscous tr.  0 Total tr.");
 }
 
 void diagnostics (
@@ -466,11 +728,9 @@ Trace streamline_step (
     if (!std::isfinite(speed) || !std::isfinite(length))
         return {point, TraceEnd::invalid};
     if (speed < 1e-10)
-        return trace_segment(grid.occupancy(),
-                             point,
-                             point);
-    const auto half = trace_segment(
-        grid.occupancy(),
+        return trace_flow(grid, point, point);
+    const auto half = trace_flow(
+        grid,
         point,
         {point.x + (v.x / speed) * length * 0.5,
          point.y + (v.y / speed) * length * 0.5}
@@ -484,8 +744,8 @@ Trace streamline_step (
         return {point, TraceEnd::invalid};
     if (mid_speed < 1e-10)
         return {point, TraceEnd::complete};
-    return trace_segment(
-        grid.occupancy(),
+    return trace_flow(
+        grid,
         point,
         {point.x + (mid.x / mid_speed) * length,
          point.y + (mid.y / mid_speed) * length}
@@ -520,23 +780,48 @@ void Visualisation::draw (
     const Rect plot{margin, top, plot_width, plot_height};
     const Viewport viewport(config_.domain, plot);
     frame.rectangle(plot, panel, true);
-    draw_field(frame, viewport, solver, config_, view);
-    if (view == View::vectors)
-        draw_vectors(frame, viewport, solver, config_);
-    if (view == View::streamlines)
-        draw_streamlines(frame, viewport, solver);
-    if (config_.cylinder)
+    const Rect details{margin + plot_width + gap,
+                       top,
+                       panel_width,
+                       plot_height};
+    const bool surface_view =
+        view >= View::surface_pressure;
+    if (surface_view)
+        draw_surface(
+            frame, plot, details, hud, solver, config_, view
+        );
+    else
     {
-        const auto centre =
-            viewport.to_screen(config_.centre);
-        frame.circle(std::lround(centre.x),
-                     std::lround(centre.y),
-                     std::lround(config_.radius *
-                                 viewport.scale()),
-                     muted,
-                     false);
+        draw_field(frame, viewport, solver, config_, view);
+        if (config_.cylinder &&
+            solver.grid().cut_geometry())
+        {
+            const auto centre =
+                viewport.to_screen(config_.centre);
+            frame.circle(std::lround(centre.x),
+                         std::lround(centre.y),
+                         std::lround(config_.radius *
+                                     viewport.scale()),
+                         solid,
+                         true);
+        }
+        if (view == View::vectors)
+            draw_vectors(frame, viewport, solver, config_);
+        if (view == View::streamlines)
+            draw_streamlines(frame, viewport, solver);
+        if (config_.cylinder)
+        {
+            const auto centre =
+                viewport.to_screen(config_.centre);
+            frame.circle(std::lround(centre.x),
+                         std::lround(centre.y),
+                         std::lround(config_.radius *
+                                     viewport.scale()),
+                         muted,
+                         false);
+        }
+        frame.rectangle(viewport.pixels(), border, false);
     }
-    frame.rectangle(viewport.pixels(), border, false);
     if (!hud)
         return;
 
@@ -580,13 +865,21 @@ void Visualisation::draw (
              selected ? background : muted);
         x += size + 6;
     }
-    if (width > x + 184)
+    if (width > x + 142)
+        text(frame,
+             x + 5,
+             55,
+             "5-0 Surface views",
+             surface_view ? accent : muted);
+    if (width > x + 340)
         text(frame,
              width - 184,
              55,
              "Space pause  Esc exit",
              muted);
 
+    if (surface_view)
+        return;
     if (config_.boundary.channel)
     {
         const auto field = viewport.pixels();
@@ -630,10 +923,7 @@ void Visualisation::draw (
         frame,
         solver,
         config_,
-        {margin + plot_width + gap,
-         top,
-         panel_width,
-         plot_height},
+        details,
         view,
         status,
         std::clamp(arrow_pixels, 1, panel_width - 26)

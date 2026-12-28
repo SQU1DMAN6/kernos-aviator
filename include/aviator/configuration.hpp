@@ -29,7 +29,13 @@ enum class View
     velocity,
     vectors,
     streamlines,
-    pressure
+    pressure,
+    surface_pressure,
+    surface_shear,
+    surface_normals,
+    pressure_traction,
+    viscous_traction,
+    total_force
 };
 
 enum class Preconditioner
@@ -38,7 +44,13 @@ enum class Preconditioner
     multigrid
 };
 
-inline constexpr std::string_view version = "0.0.2";
+enum class GeometryModel
+{
+    cell_centre,
+    cut_cell
+};
+
+inline constexpr std::string_view version = "0.0.3";
 
 enum class Inlet
 {
@@ -75,6 +87,7 @@ struct Configuration
     int pressure_iterations = 0;
     Preconditioner preconditioner = Preconditioner::jacobi;
     Boundary boundary;
+    GeometryModel geometry = GeometryModel::cell_centre;
     bool cylinder = true;
     bool headless = false;
     bool help = false;
@@ -82,6 +95,7 @@ struct Configuration
     std::size_t steps = 100;
     std::string diagnostics;
     std::string snapshot;
+    std::string surface_csv;
     std::string frame;
 };
 
@@ -98,5 +112,6 @@ struct NumericalError : std::runtime_error
 Configuration parse_configuration (int argc, char **argv);
 void validate (const Configuration &config);
 const char *scenario_name (const Configuration &config);
+const char *view_name (View view);
 const char *usage ();
 } // namespace aviator

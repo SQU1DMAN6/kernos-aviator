@@ -1,6 +1,6 @@
 # Kernos Aviator
 
-Kernos Aviator v0.0.2 simulates viscous, incompressible flow in a
+Kernos Aviator v0.0.3 simulates viscous, incompressible flow in a
 two-dimensional enclosure or a sustained channel with a stationary cylinder. It presents the computed fields through
 a software framebuffer on Linux. The same solver supports headless validation
 and exports full numerical fields for analysis.
@@ -48,6 +48,25 @@ UndefinedBehaviorSanitizer, or `make CONFIG=headless` for a build without
 SDL3. Each configuration has its own directory under `build/`. Use
 `make test` to run the test suites and `make clean` to remove the entire
 build directory. Test logs and captures saved under `evidence/` are kept.
+
+## Surface loads
+
+Cell-centre geometry is the 0.0.3 default. The experimental cut-cell solver
+supports the sustained open-cylinder scenario.
+
+```sh
+build/release/kernos-aviator --scenario open-cylinder --geometry cut-cell \
+  --cylinder 2 .9 .2 --visualisation surface-pressure
+build/release/kernos-aviator --headless --scenario open-cylinder --geometry cut-cell \
+  --steps 160 --dt .00125 --snapshot build/state.json --surface-csv build/surface.csv
+```
+
+Keys **5**, **6** and **7** show surface pressure, shear and normals. Keys
+**8**, **9** and **0** show pressure traction, viscous traction and total
+traction with the resultant. Surface views show cylinder loads per metre
+of span. The JSON and CSV exports contain the individual surface segments
+and their traction values. The [milestone record](docs/changes/0.0.3.md)
+describes the force convergence checks and the scope of the experimental solver.
 
 ## Technical documentation
 

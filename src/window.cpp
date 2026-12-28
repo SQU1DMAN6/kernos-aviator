@@ -78,10 +78,14 @@ WindowEvents Window::poll ()
             result.quit = true;
         else if (key == SDLK_SPACE)
             result.toggle_pause = !result.toggle_pause;
-        else if (key >= SDLK_1 && key <= SDLK_4)
+        else if ((key >= SDLK_1 && key <= SDLK_9) ||
+                 key == SDLK_0)
         {
             result.changed_view = true;
-            result.view = static_cast<View>(key - SDLK_1);
+            result.view =
+                key == SDLK_0
+                    ? View::total_force
+                    : static_cast<View>(key - SDLK_1);
         }
     }
     return result;

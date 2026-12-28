@@ -10,7 +10,8 @@ PressureMultigrid::PressureMultigrid (
     Extent extent,
     std::span<const PressureRow> rows,
     double wx,
-    double wy
+    double wy,
+    std::span<const std::array<double, 4>> weights
 )
 {
     Level fine;
@@ -27,8 +28,11 @@ PressureMultigrid::PressureMultigrid (
         );
         for (int edge = 0; edge < 4; ++edge)
             if (row.neighbour[edge] != i)
-                fine.edges.push_back({row.neighbour[edge],
-                                      edge < 2 ? wx : wy});
+                fine.edges.push_back(
+                    {row.neighbour[edge],
+                     weights.empty() ? (edge < 2 ? wx : wy)
+                                     : weights[i][edge]}
+                );
     }
     fine.nodes.push_back(
         {0, 0, static_cast<int>(fine.edges.size()), 0, 0}

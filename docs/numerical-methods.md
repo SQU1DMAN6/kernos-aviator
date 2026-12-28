@@ -90,6 +90,67 @@ zero rows have no correction. Unanchored constant modes have no edge gradient,
 and the fine solve explicitly restores the zero-mean gauge. Test the true
 pressure equation residual and the corrected velocity divergence separately.
 
+## Experimental cut-cell open cylinder
+
+Circle–rectangle intersections give the fluid areas and open apertures.
+The arc co-normal is integrated analytically. In each pressure cell it
+equals the signed sum of the Cartesian apertures on that cell's boundary.
+Each velocity control volume is assembled from the adjoining pressure
+half-cells. A positive-area half-cell without its own open velocity face
+attaches to a connected owner through the largest available aperture.
+Disconnected pieces in a pressure cell or pressure half-cell are rejected.
+The full cylinder lies strictly inside the channel.
+
+The mass equation uses the signed sum of aperture fluxes divided by fluid
+area. The internal half-cell flux is chosen so that each half-cell receives
+its volume share of the primal flux imbalance. Summing gives the staggered
+control-volume imbalance. An interior edge supplies equal and opposite
+flux to its two owners. The predictor uses fixed advecting fluxes from
+the previous projected velocity, first-order implicit upwind transport and
+implicit scalar diffusion. The implicit solve handles small stored volumes
+while the public timestep check retains the legacy Cartesian diffusion and
+advective bounds. The total momentum audit includes the inlet's prescribed
+velocity reaction and any outlet backflow uses zero external momentum.
+
+With aperture length `A_f` and grouped staggered area `V_f`, the pressure
+velocity correction uses `A_f/V_f` times the pressure difference.
+Composing it with the aperture divergence supplies the symmetric
+`A_f²/V_f` coupling. The common pressure equation scales by full grid-cell
+area for compatibility with the Cartesian operators. The outlet is anchored
+at its prescribed pressure. Convergence is measured with each cell's fluid
+area and checked again on the corrected velocities. The accepted cut-cell
+local divergence tolerance is capped at 10⁻⁷ s⁻¹. The momentum audit
+integrates the physical wall and domain pressure independently of the
+gradient update and verifies the impulse against the change in staggered
+momentum. The momentum bound combines free-row residuals from the predictor
+with floating-point roundoff. The global mass test compares independent
+boundary flux and volume-integrated divergence.
+
+## Surface stresses
+
+The normal points from the solid into the fluid. Positive shear uses the
+anticlockwise tangent `(-n_y, n_x)`. Drag acts along +x and lift along +y.
+A cut arc contributes pressure force by integrating `-p n` along the arc
+using adjacent-cell gauge pressure. Its viscous force comes from the
+one-sided no-slip diffusion sink in the predictor. The normal distance is
+regularised at 0.2 of the shorter grid spacing. For a smooth stationary
+incompressible no-slip wall, the tangential velocity derivative along the
+wall and the normal derivative of normal velocity vanish. The tangential
+Newtonian traction reduces to viscosity times the normal derivative of
+tangential velocity. The finite-grid viscous vector retains its normal
+component to match the discrete impulse. The surface shear value is its
+tangential projection. Local viscous values use a first-order wall model.
+Cell-centre reporting samples adjacent-cell pressure and estimates the
+tangential velocity gradient using the normal distance to the stair-step
+face.
+
+Force is measured in N/m of span. The prescribed mean inlet speed `U`
+defines `q = ρ U²/2`, and the coefficient denominator is `qD` with
+physical diameter `D`. Channel pressure coefficients use the
+outlet-relative pressure divided by `q`. A zero inlet speed leaves these
+coefficients undefined. The enclosed reference has a component-mean
+pressure gauge and has no channel reference speed.
+
 ## Interpretation
 
 The initial circulation decays in the closed box. The prescribed inlet

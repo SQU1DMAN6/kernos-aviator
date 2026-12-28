@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aviator/cut_momentum.hpp"
 #include "aviator/grid.hpp"
 #include "aviator/pressure_multigrid.hpp"
 
@@ -75,6 +76,8 @@ class PressureProjection
 
     const Grid &grid_;
     std::vector<PressureRow> stencils_;
+    std::vector<std::array<double, 4>> cut_weights_;
+    std::vector<double> residual_scale_;
     std::optional<PressureMultigrid> multigrid_;
     double assembly_ms_{};
     std::vector<int> component_;
@@ -94,12 +97,15 @@ struct ChannelReport
     double outlet_pressure_change =
         std::numeric_limits<double>::quiet_NaN();
     std::size_t backflow_steps{};
+    std::optional<double> mass_closure_defect,
+        mass_closure_bound;
 };
 
 struct StepReport
 {
     ProjectionReport projection;
     std::optional<ChannelReport> channel;
+    std::optional<MomentumBalance> momentum;
     double maximum_speed{};
     double courant{};
     double solver_ms{};
@@ -128,6 +134,10 @@ class Solver
     {
         return pressure_;
     }
+    const std::vector<Vec2> &wall_force () const
+    {
+        return wall_force_;
+    }
     const StepReport &report () const
     {
         return report_;
@@ -153,13 +163,19 @@ class Solver
     measure_channel (const std::vector<double> &pressure,
                      bool initial);
 
+    void audit_momentum ();
+    std::optional<CutGeometry> cut_;
     Grid grid_;
+    std::optional<CutMomentum> cut_momentum_;
+    double density_, viscosity_;
+    std::vector<Vec2> wall_force_, candidate_wall_force_;
     double dt_, viscosity_dt_, dt_over_density_;
     int limit_;
     Velocity velocity_, advected_, candidate_;
     std::vector<double> pressure_, candidate_pressure_;
     PressureProjection projection_;
     StepReport report_;
+    std::size_t cut_storage_bytes_{};
     std::size_t steps_{};
     std::size_t backflow_steps_{};
     bool initialised_{};

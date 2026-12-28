@@ -1,4 +1,5 @@
 #include "aviator/configuration.hpp"
+#include <array>
 
 #include <charconv>
 #include <cmath>
@@ -136,8 +137,23 @@ Configuration parse_configuration (
             config.diagnostics = argument();
         else if (flag == "--snapshot")
             config.snapshot = argument();
+        else if (flag == "--surface-csv")
+            config.surface_csv = argument();
         else if (flag == "--frame")
             config.frame = argument();
+        else if (flag == "--geometry")
+        {
+            const auto geometry = argument();
+            if (geometry == "cell-centre")
+                config.geometry =
+                    GeometryModel::cell_centre;
+            else if (geometry == "cut-cell")
+                config.geometry = GeometryModel::cut_cell;
+            else
+                throw ConfigurationError(
+                    "Unknown geometry model"
+                );
+        }
         else if (flag == "--scenario")
         {
             const auto scenario = argument();
@@ -185,19 +201,19 @@ Configuration parse_configuration (
         }
         else if (flag == "--visualisation")
         {
-            const auto view = argument();
-            if (view == "velocity")
-                config.view = View::velocity;
-            else if (view == "vectors")
-                config.view = View::vectors;
-            else if (view == "streamlines")
-                config.view = View::streamlines;
-            else if (view == "pressure")
-                config.view = View::pressure;
-            else
+            const auto name = argument();
+            int view = 0;
+            for (; view <=
+                   static_cast<int>(View::total_force);
+                 ++view)
+                if (name ==
+                    view_name(static_cast<View>(view)))
+                    break;
+            if (view > static_cast<int>(View::total_force))
                 throw ConfigurationError(
                     "Unknown visualisation"
                 );
+            config.view = static_cast<View>(view);
         }
         else
             throw ConfigurationError("Unknown option " +
@@ -246,6 +262,12 @@ void validate (
 )
 {
     const auto &boundary = config.boundary;
+    if (config.geometry == GeometryModel::cut_cell &&
+        (!boundary.channel || !config.cylinder))
+        throw ConfigurationError(
+            "Cut-cell geometry requires the open-cylinder "
+            "scenario"
+        );
     if (boundary.channel &&
         (boundary.periodic_x || boundary.periodic_y))
         throw ConfigurationError(
@@ -345,13 +367,31 @@ const char *scenario_name (
     return config.cylinder ? "cylinder" : "empty";
 }
 
+const char *view_name (
+    View view
+)
+{
+    constexpr std::array names{"velocity",
+                               "vectors",
+                               "streamlines",
+                               "pressure",
+                               "surface-pressure",
+                               "surface-shear",
+                               "surface-normals",
+                               "pressure-traction",
+                               "viscous-traction",
+                               "total-force"};
+    return names[static_cast<std::size_t>(view)];
+}
+
 const char *usage ()
 {
-    return "Kernos Aviator 0.0.2\n"
+    return "Kernos Aviator 0.0.3\n"
            "  --scenario "
            "cylinder|empty|channel|open-cylinder   --grid "
            "NX NY     "
            "     --domain WIDTH HEIGHT\n"
+           "  --geometry cell-centre|cut-cell\n"
            "  --inlet uniform|parabolic U_MEAN   "
            "--outlet-pressure PA\n"
            "  --periodic x|y|xy   "
@@ -366,9 +406,16 @@ const char *usage ()
            "WIDTH HEIGHT\n"
            "  --visualisation "
            "velocity|vectors|streamlines|pressure\n"
+           "                  "
+           "surface-pressure|surface-shear|surface-"
+           "normals\n"
+           "                  "
+           "pressure-traction|viscous-traction|total-"
+           "force\n"
            "  --speed-range M_S           --pressure-range "
            "PA    --vector-interval CELLS\n"
            "  --diagnostics JSONL         --snapshot JSON  "
-           "      --frame PPM\n";
+           "      --frame PPM\n"
+           "  --surface-csv CSV\n";
 }
 } // namespace aviator

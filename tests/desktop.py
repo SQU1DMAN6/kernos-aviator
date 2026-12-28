@@ -10,6 +10,13 @@ import time
 
 app, folder = sys.argv[1], Path(sys.argv[2])
 scenario = sys.argv[3:]
+surface_views = "--surface-views" in scenario
+if surface_views:
+    scenario.remove("--surface-views")
+views = [("2", "vectors"), ("3", "streamlines"), ("4", "pressure")]
+if surface_views:
+    views.extend(zip("567890", ("surface-pressure", "surface-shear", "surface-normals",
+                                 "pressure-traction", "viscous-traction", "total-force")))
 environment = {**os.environ, "SDL_VIDEO_DRIVER": "x11"}
 xlib = c.CDLL("libX11.so.6")
 Display, Window = c.c_void_p, c.c_ulong
@@ -97,12 +104,12 @@ try:
         recording = subprocess.Popen([
             "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
             "-f", "x11grab", "-window_id", str(window), "-framerate", "12",
-            "-draw_mouse", "0", "-i", os.environ["DISPLAY"], "-t", "4",
+            "-draw_mouse", "0", "-i", os.environ["DISPLAY"], "-t", str(len(views) + 1),
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             str(folder / "desktop-demo.mp4")
         ], stdout=video_log, stderr=subprocess.STDOUT)
-        for action, view in (("2", "vectors"), ("3", "streamlines"), ("4", "pressure")):
+        for action, view in views:
             time.sleep(.75)
             key(display, window, action)
             time.sleep(.25)
@@ -128,7 +135,7 @@ events = [json.loads(line) for line in log.read_text().splitlines()]
 view_frames = [event for event in events if event["event"] == "frame"]
 assert events[0]["display"] == "x11"
 assert {event["view"] for event in view_frames} == {
-    "velocity", "vectors", "streamlines", "pressure"}
+    "velocity", *(view for _, view in views)}
 resized = [event for event in view_frames if all(abs(value - target) <= 2
                for value, target in zip(event["window"], (900, 600)))]
 assert len(resized) >= 5 and len({event["step"] for event in resized[-5:]}) == 1

@@ -1,0 +1,58 @@
+#pragma once
+
+#include "aviator/cut_flux.hpp"
+
+namespace aviator
+{
+struct MomentumBalance
+{
+    Vec2 change; // Momentum change per unit depth, N s/m
+    Vec2 advective, outer_viscous, obstacle_viscous,
+        constraint, pressure, obstacle_pressure,
+        outer_pressure;          // impulses per depth
+    Vec2 maximum_row_residual;   // largest free-row rate
+                                 // residual, N/m
+    Vec2 residual_bound, defect; // impulse per depth
+    int sweeps{};
+};
+
+class CutMomentum
+{
+  public:
+    explicit CutMomentum (const CutGeometry &geometry);
+    MomentumBalance predict (const Velocity &old,
+                             double density,
+                             double viscosity,
+                             double dt,
+                             Velocity &velocity,
+                             std::vector<Vec2> &wall_force);
+    Vec2 change (const Velocity &before,
+                 const Velocity &after,
+                 double density) const;
+
+    std::size_t memory_bytes () const;
+
+  private:
+    struct LinkData
+    {
+        double positive{}, negative{}, outside_velocity{};
+    };
+    struct Row
+    {
+        std::vector<int> links;
+        double wall_factor{};
+        bool fixed{};
+    };
+    struct Field
+    {
+        std::vector<Row> rows;
+        std::vector<LinkData> link_data;
+        std::vector<double> diagonal, rhs;
+    };
+
+    const CutGeometry &geometry_;
+    CutFluxes fluxes_;
+    std::array<Field, 2> fields_;
+    std::vector<Vec2> wall_factor_;
+};
+} // namespace aviator

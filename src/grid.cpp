@@ -1,4 +1,5 @@
 #include "aviator/grid.hpp"
+#include "aviator/cut_geometry.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -35,9 +36,12 @@ bool FaceLayout::active (
 }
 
 Grid::Grid (
-    Occupancy occupancy, Boundary boundary
+    Occupancy occupancy,
+    Boundary boundary,
+    const CutGeometry *cut
 )
-    : occupancy_(std::move(occupancy)), boundary_(boundary)
+    : occupancy_(std::move(occupancy)), boundary_(boundary),
+      cut_(cut)
 {
     if (std::ranges::none_of(occupancy_.cells(),
                              [] (auto solid)
@@ -75,6 +79,13 @@ Grid::Grid (
             for (int i = 0; i < face.extent.width; ++i)
             {
                 auto &role = face.roles[face.index(i, j)];
+                if (cut_ &&
+                    cut_->faces(component)[face.index(i, j)]
+                            .length == 0)
+                {
+                    role = FaceRole::wall;
+                    continue;
+                }
                 if (boundary.channel &&
                     component == horizontal && i == 0 &&
                     fluid(0, j))
@@ -239,6 +250,24 @@ double Grid::divergence (
     const auto [dx, dy] = layout().spacing();
     const auto &u = faces_[horizontal];
     const auto &v = faces_[vertical];
+    if (cut_)
+    {
+        const double volume =
+            cut_->volume()[layout().cell(i, j)];
+        if (volume == 0)
+            return 0;
+        const auto flux =
+            [&] (Component axis, std::size_t f)
+        {
+            return velocity[axis][f] *
+                   cut_->faces(axis)[f].length;
+        };
+        return (flux(horizontal, u.index(i + 1, j)) -
+                flux(horizontal, u.index(i, j)) +
+                flux(vertical, v.index(i, j + 1)) -
+                flux(vertical, v.index(i, j))) /
+               volume;
+    }
     return (velocity[horizontal][u.index(i + 1, j)] -
             velocity[horizontal][u.index(i, j)]) /
                dx +
@@ -267,6 +296,8 @@ double Grid::sample_component (
     Vec2 point
 ) const
 {
+    if (cut_ && cut_->cylinder().contains(point))
+        return 0;
     auto coordinates = layout().grid_coordinates(point);
     if (!std::isfinite(coordinates.x) ||
         !std::isfinite(coordinates.y))

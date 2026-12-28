@@ -95,3 +95,27 @@ These tests use the same domain, physical inputs and timestep for both methods.
 The physics evidence compares the unobstructed channel against the analytical
 profile in its central section and compares the cylinder on 8 m and 12 m
 channels at equal physical time and spacing.
+
+## 0.0.3 cut-cell evidence
+
+```sh
+make -j test
+build/release/test_cut geometry
+build/release/test_cut flux
+build/release/test_cut predictor
+build/release/test_cut coupling
+build/release/test_cut surface
+python3 tests/surface_benchmark.py build/release/kernos-aviator evidence/0.0.3/003-E
+mkdir -p evidence/0.0.3/003-E/desktop
+python3 tests/desktop.py build/release/kernos-aviator evidence/0.0.3/003-E/desktop \
+  --surface-views --scenario open-cylinder --geometry cut-cell --cylinder 2 .9 .2
+```
+
+The benchmark compares the two geometry models at 0.2 s and uses 24
+length-weighted angular bins. It records successive differences and a
+timestep-halving control, plus three consecutive fine-grid timing runs
+and their snapshot checksum. Use the default single worker to obtain
+isolated timings throughout. `--jobs N` runs the refinement cases in
+parallel while the three timing repeats still run in sequence. Gate results
+are reported independently in `refinement-summary.json`, including failed
+component criteria.

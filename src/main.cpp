@@ -20,7 +20,8 @@ Occupancy make_occupancy (
 )
 {
     const GridLayout layout(config.grid, config.domain);
-    if (!config.cylinder)
+    if (!config.cylinder ||
+        config.geometry == GeometryModel::cut_cell)
         return Occupancy(layout);
     auto occupancy =
         project(Circle(config.centre, config.radius),
@@ -189,6 +190,10 @@ int run (
     }
     if (!config.snapshot.empty())
         save_snapshot(config.snapshot, solver, config);
+    if (!config.surface_csv.empty())
+        save_surface_csv(config.surface_csv,
+                         solver,
+                         config);
     diagnostics.close();
     const auto &report = solver.report();
     std::cout << "Accepted " << solver.steps()

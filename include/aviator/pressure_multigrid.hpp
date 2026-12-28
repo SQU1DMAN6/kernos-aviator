@@ -21,10 +21,13 @@ struct PressureRow
 class PressureMultigrid
 {
   public:
-    PressureMultigrid (Extent extent,
-                       std::span<const PressureRow> rows,
-                       double wx,
-                       double wy);
+    PressureMultigrid (
+        Extent extent,
+        std::span<const PressureRow> rows,
+        double wx,
+        double wy,
+        std::span<const std::array<double, 4>> weights = {}
+    );
     void apply (std::span<const double> rhs,
                 std::span<double> result);
     std::size_t memory_bytes () const;

@@ -1,4 +1,5 @@
 #include "aviator/output.hpp"
+#include "aviator/surface.hpp"
 
 #include <iomanip>
 #include <limits>
@@ -34,6 +35,48 @@ void array (
     out << ']';
 }
 constexpr int schema_version = 2;
+const char *geometry_name (
+    GeometryModel model
+)
+{
+    return model == GeometryModel::cut_cell ? "cut-cell"
+                                            : "cell-centre";
+}
+
+void vector (
+    std::ostream &out, Vec2 value
+)
+{
+    array(out, std::array{value.x, value.y});
+}
+
+void momentum (
+    std::ostream &out, const MomentumBalance &balance
+)
+{
+    out << "{\"sweeps\":" << balance.sweeps;
+    const auto entry = [&] (const char *name, Vec2 value)
+    {
+        out << ",\"" << name << "\":";
+        vector(out, value);
+    };
+    entry("change_ns_per_m", balance.change);
+    entry("advective_ns_per_m", balance.advective);
+    entry("outer_viscous_ns_per_m", balance.outer_viscous);
+    entry("obstacle_viscous_ns_per_m",
+          balance.obstacle_viscous);
+    entry("constraint_ns_per_m", balance.constraint);
+    entry("pressure_ns_per_m", balance.pressure);
+    entry("obstacle_pressure_ns_per_m",
+          balance.obstacle_pressure);
+    entry("outer_pressure_ns_per_m",
+          balance.outer_pressure);
+    entry("row_residual_n_per_m",
+          balance.maximum_row_residual);
+    entry("bound_ns_per_m", balance.residual_bound);
+    entry("defect_ns_per_m", balance.defect);
+    out << '}';
+}
 
 const char *preconditioner_name (
     Preconditioner kind
@@ -88,6 +131,73 @@ void face_field (
     out << ']';
 }
 
+void surface (
+    std::ostream &out, const SurfaceLoads &loads
+)
+{
+    const double missing =
+        std::numeric_limits<double>::quiet_NaN();
+    out << "{\"schema_version\":1,\"surface_id\":"
+           "\"cylinder\","
+           "\"normal_convention\":\"solid-to-fluid\","
+           "\"diameter_m\":"
+        << loads.diameter << ",\"reference_speed_m_s\":";
+    number(out, loads.reference_speed.value_or(missing));
+    out << ",\"dynamic_pressure_pa\":";
+    number(out, loads.dynamic_pressure.value_or(missing));
+    out << ",\"pressure_force_n_per_m\":";
+    vector(out, loads.pressure_force);
+    out << ",\"viscous_force_n_per_m\":";
+    vector(out, loads.viscous_force);
+    out << ",\"total_force_n_per_m\":";
+    vector(out, loads.total_force);
+    out << ",\"drag_n_per_m\":" << loads.total_force.x
+        << ",\"lift_n_per_m\":" << loads.total_force.y
+        << ",\"cd\":";
+    number(out,
+           loads.coefficients ? loads.coefficients->x
+                              : missing);
+    out << ",\"cl\":";
+    number(out,
+           loads.coefficients ? loads.coefficients->y
+                              : missing);
+    out << ",\"segments\":[";
+    bool comma = false;
+    for (const auto &sample : loads.samples)
+    {
+        if (comma)
+            out << ',';
+        comma = true;
+        out << "{\"centre_m\":";
+        vector(out, sample.centre);
+        out << ",\"start_m\":";
+        vector(out, sample.start);
+        out << ",\"end_m\":";
+        vector(out, sample.end);
+        out << ",\"normal\":";
+        vector(out, sample.normal);
+        out << ",\"length_m\":" << sample.length
+            << ",\"angle_rad\":" << sample.angle
+            << ",\"fluid_cell\":" << sample.fluid_cell
+            << ",\"pressure_pa_relative\":"
+            << sample.pressure << ",\"cp\":";
+        number(out,
+               loads.dynamic_pressure.value_or(0) > 0
+                   ? sample.pressure /
+                         *loads.dynamic_pressure
+                   : missing);
+        out << ",\"shear_pa\":" << sample.shear
+            << ",\"pressure_traction_pa\":";
+        vector(out, sample.pressure_traction);
+        out << ",\"viscous_traction_pa\":";
+        vector(out, sample.viscous_traction);
+        out << ",\"total_traction_pa\":";
+        vector(out, sample.total_traction);
+        out << '}';
+    }
+    out << "]}";
+}
+
 } // namespace
 
 Diagnostics::Diagnostics (
@@ -113,6 +223,8 @@ void Diagnostics::run (
           << schema_version << ",\"version\":\"" << version
           << "\",\"display\":\"" << display
           << "\",\"scenario\":\"" << scenario_name(config)
+          << "\",\"geometry\":\""
+          << geometry_name(config.geometry)
           << "\",\"grid\":[" << config.grid.width << ','
           << config.grid.height << "],\"domain_m\":["
           << config.domain.x << ',' << config.domain.y
@@ -249,6 +361,13 @@ void Diagnostics::step (
                 flow ? flow->outlet_flux : missing);
     measurement("signed_flux_imbalance_m2_s", imbalance);
     measurement("flux_imbalance_m2_s", std::abs(imbalance));
+    if (flow && flow->mass_closure_defect)
+    {
+        measurement("mass_closure_defect_m2_s",
+                    *flow->mass_closure_defect);
+        measurement("mass_closure_bound_m2_s",
+                    *flow->mass_closure_bound);
+    }
     measurement("relative_flux_imbalance",
                 flow && flow->inlet_flux > 0
                     ? std::abs(imbalance) / flow->inlet_flux
@@ -272,28 +391,15 @@ void Diagnostics::step (
         "outlet_adjacent_pressure_max_step_change_pa",
         flow ? flow->outlet_pressure_change : missing
     );
+    if (report.momentum)
+    {
+        file_ << ",\"momentum\":";
+        momentum(file_, *report.momentum);
+    }
     if (!reason.empty())
         file_ << ",\"reason\":"
               << std::quoted(std::string(reason));
     file_ << "}\n";
-}
-
-const char *view_name (
-    View view
-)
-{
-    switch (view)
-    {
-    case View::velocity:
-        return "velocity";
-    case View::vectors:
-        return "vectors";
-    case View::streamlines:
-        return "streamlines";
-    case View::pressure:
-        return "pressure";
-    }
-    return "unknown";
 }
 
 void Diagnostics::frame (
@@ -362,7 +468,71 @@ void save_snapshot (
     face_field(out, grid, solver.velocity(), vertical);
     out << ",\"pressure_pa_relative\":";
     array(out, solver.pressure());
+    out << ",\"geometry\":\""
+        << geometry_name(config.geometry) << '"';
+    if (const auto *cut = grid.cut_geometry())
+    {
+        out << ",\"fluid_area_m2\":";
+        array(out, cut->volume());
+        for (const auto axis : {horizontal, vertical})
+        {
+            out << (axis == horizontal
+                        ? ",\"u_aperture_m\":"
+                        : ",\"v_aperture_m\":");
+            std::vector<double> lengths;
+            lengths.reserve(cut->faces(axis).size());
+            for (const auto aperture : cut->faces(axis))
+                lengths.push_back(aperture.length);
+            array(out, lengths);
+        }
+    }
+    out << ",\"surface_forces\":";
+    if (config.cylinder)
+        surface(out, measure_surface(solver, config));
+    else
+        out << "null";
     out << "}\n";
+    out.close();
+}
+void save_surface_csv (
+    const std::filesystem::path &path,
+    const Solver &solver,
+    const Configuration &config
+)
+{
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(path);
+    out << std::setprecision(
+        std::numeric_limits<double>::max_digits10
+    );
+    out << "surface_id,angle_rad,x_m,y_m,length_m,normal_x,"
+           "normal_y,fluid_cell,"
+           "pressure_pa_relative,cp,shear_pa,pressure_tx_"
+           "pa,pressure_ty_pa,"
+           "viscous_tx_pa,viscous_ty_pa,total_tx_pa,total_"
+           "ty_pa\n";
+    const auto loads = measure_surface(solver, config);
+    for (const auto &sample : loads.samples)
+    {
+        out << "cylinder," << sample.angle << ','
+            << sample.centre.x << ',' << sample.centre.y
+            << ',' << sample.length << ','
+            << sample.normal.x << ',' << sample.normal.y
+            << ',' << sample.fluid_cell << ','
+            << sample.pressure << ',';
+        if (loads.dynamic_pressure.value_or(0) > 0)
+            number(out,
+                   sample.pressure /
+                       *loads.dynamic_pressure);
+        out << ',' << sample.shear << ','
+            << sample.pressure_traction.x << ','
+            << sample.pressure_traction.y << ','
+            << sample.viscous_traction.x << ','
+            << sample.viscous_traction.y << ','
+            << sample.total_traction.x << ','
+            << sample.total_traction.y << '\n';
+    }
     out.close();
 }
 } // namespace aviator

@@ -36,11 +36,18 @@ struct FaceLayout
 
 using Velocity = std::array<std::vector<double>, 2>;
 
+class CutGeometry;
+
 class Grid
 {
   public:
     explicit Grid (Occupancy occupancy,
-                   Boundary boundary = {});
+                   Boundary boundary = {},
+                   const CutGeometry *cut = nullptr);
+    const CutGeometry *cut_geometry () const
+    {
+        return cut_;
+    }
     const Occupancy &occupancy () const
     {
         return occupancy_;
@@ -80,6 +87,7 @@ class Grid
   private:
     Occupancy occupancy_;
     Boundary boundary_;
+    const CutGeometry *cut_;
     double inlet_scale_{};
     std::array<FaceLayout, 2> faces_;
 };

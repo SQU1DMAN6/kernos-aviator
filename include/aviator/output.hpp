@@ -33,5 +33,7 @@ class Diagnostics
 void save_snapshot (const std::filesystem::path &path,
                     const Solver &solver,
                     const Configuration &config);
-const char *view_name (View view);
+void save_surface_csv (const std::filesystem::path &path,
+                       const Solver &solver,
+                       const Configuration &config);
 } // namespace aviator

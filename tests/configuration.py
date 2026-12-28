@@ -4,7 +4,7 @@ import sys
 
 app = sys.argv[1]
 for options, status, message in (
-    (["--help"], 0, "Kernos Aviator 0.0.2"),
+    (["--help"], 0, "Kernos Aviator 0.0.3"),
     (["--headless", "--grid", "31", "19"], 0, ""),
     (["--density", "0"], 2, "density"),
     (["--viscosity", "-1"], 2, "viscosity"),
@@ -20,6 +20,9 @@ for options, status, message in (
     (["--headless", "--scenario", "channel", "--inlet", "uniform", "-.4"], 2, "non-negative"),
     (["--headless", "--scenario", "channel", "--outlet-pressure", "inf"], 2, "Invalid number"),
     (["--headless", "--pressure-preconditioner", "other"], 2, "Unknown pressure preconditioner"),
+    (["--geometry", "other"], 2, "Unknown geometry"),
+    (["--geometry", "cut-cell"], 2, "requires the open-cylinder"),
+    (["--scenario", "channel", "--geometry", "cut-cell"], 2, "requires the open-cylinder"),
     (["--other"], 2, "Unknown option"),
 ):
     result = subprocess.run([app, *options], text=True, capture_output=True)

@@ -39,6 +39,25 @@ presents the software surface directly.
 The application can also render a PPM without a window. A test run that only needs numerical output can omit framebuffer
 allocation entirely.
 
+## Geometry and loads
+
+`Grid` holds the cell topology and can read opt-in geometry metrics
+from the solver's `CutGeometry`. The cut representation stores fluid area in
+each pressure cell, aperture length on each face, fluid area on both staggered
+momentum grids, and one shared set of oriented cylinder arcs. Solid area is the
+Cartesian cell area less its fluid area. Surface segments are split at
+pressure and staggered half-cell boundaries. Each segment has a pressure
+cell, a connected owner on each momentum grid and the cylinder as its
+associated solid. All lengths and coordinates are physical quantities.
+
+`CutFluxes` maps the face velocities to common finite-volume fluxes.
+`CutMomentum` advances the conservative transport predictor.
+`PressureProjection` uses the same discrete pressure topology for both
+geometry modes and assembles geometry-specific weights. The cut path commits
+its wall reactions with the accepted velocity and pressure, after the
+two conservation audits. The renderer and output writers read the same
+surface-load calculation without changing solver state.
+
 ## Developer outputs
 
 JSON Lines and snapshots declare `schema_version: 2`. JSON Lines record the
@@ -57,6 +76,11 @@ boundary types, scenario, solver and units alongside the existing events.
   signed and absolute imbalance, backflow magnitude and width, consecutive
   backflow steps, and pressure variation in the last interior column. Frame events report view, window
   dimensions, rendering, presentation, total work and dropped wall time.
+  Cut-cell channel events also report the independent flux-closure defect and
+  bound. The `momentum` object reports change, advective, viscous, pressure and
+  prescribed-velocity impulses, a defect and its bound in N·s/m, and the
+  predictor row residual in N/m. The obstacle and outer pressure impulses
+  are reported separately.
   A failure record contains the last accepted step number and marks the
   attempt as rejected. Unavailable divergence or non-finite values use JSON
   `null`. Terminal output includes the error category and reason.
@@ -71,6 +95,19 @@ boundary types, scenario, solver and units alongside the existing events.
   sample copied from the first for a periodic direction. Solid pressure entries use zero as a
   storage placeholder. A numerical failure after initialisation can export
   the last accepted state through the requested snapshot path.
+- The snapshot appends `geometry` and `surface_forces` after the legacy
+  arrays. Cut-cell snapshots also append `fluid_area_m2`, `u_aperture_m` and
+  `v_aperture_m` in the same order as their corresponding pressure and
+  velocity arrays. A cut-cell entry in `solid` indicates zero fluid area.
+  `surface_forces.schema_version` is 1. Segment records include position,
+  endpoints, length, outward-from-solid normal, counterclockwise angle from
+  +x, adjoining pressure cell index, pressure, shear and the three traction
+  vectors. The object also gives integrated pressure, viscous and total
+  forces, reference speed, dynamic pressure, drag, lift and coefficients.
+  `surface_forces` is null in scenarios without a cylinder.
+- `--surface-csv PATH` writes one row per segment at the accepted end of the
+  run. Coefficients that have no dynamic pressure reference are blank in CSV
+  and null in JSON.
 - `--frame PATH` writes a P6 RGB PPM of the last rendered state. The interactive
   output contains the most recently presented framebuffer. In headless runs
   it renders the final accepted step.

@@ -26,6 +26,7 @@ Divergence divergence (
 {
     Divergence result;
     std::size_t fluid = 0;
+    const auto *cut = grid.cut_geometry();
     const auto [nx, ny] = grid.layout().extent();
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i)
@@ -42,14 +43,19 @@ Divergence divergence (
                 return result;
             }
             result.mean_abs += value;
-            result.integral_m2_s += signed_value;
+            result.integral_m2_s +=
+                cut ? signed_value *
+                          cut->volume()[grid.layout()
+                                            .cell(i, j)]
+                    : signed_value;
             result.maximum_abs =
                 std::max(result.maximum_abs, value);
             ++fluid;
         }
     result.mean_abs /= fluid;
     const auto [dx, dy] = grid.layout().spacing();
-    result.integral_m2_s *= dx * dy;
+    if (!cut)
+        result.integral_m2_s *= dx * dy;
     return result;
 }
 } // namespace
@@ -230,6 +236,12 @@ PressureProjection::PressureProjection (
             "supported range"
         );
 
+    const auto *cut = grid.cut_geometry();
+    if (cut)
+    {
+        cut_weights_.resize(stencils_.size());
+        residual_scale_.resize(stencils_.size(), 1);
+    }
     constexpr std::array<int, 4> shift_x{-1, 1, 0, 0};
     constexpr std::array<int, 4> shift_y{0, 0, -1, 1};
     for (int j = 0; j < ny; ++j)
@@ -240,6 +252,9 @@ PressureProjection::PressureProjection (
             stencil.neighbour.fill(self);
             if (!grid.occupancy().fluid(i, j))
                 continue;
+            if (cut)
+                residual_scale_[self] =
+                    dx * dy / cut->volume()[self];
             double diagonal = 0;
             constexpr std::array<Component, 4> components{
                 horizontal, horizontal, vertical, vertical};
@@ -253,7 +268,22 @@ PressureProjection::PressureProjection (
                     grid.faces(components[edge])
                         .role(i + face_x[edge],
                               j + face_y[edge]);
-                const double weight = edge < 2 ? wx_ : wy_;
+                double weight = edge < 2 ? wx_ : wy_;
+                if (cut && (role == FaceRole::interior ||
+                            role == FaceRole::outlet))
+                {
+                    const auto axis = components[edge];
+                    const auto f = grid.faces(axis).index(
+                        i + face_x[edge], j + face_y[edge]
+                    );
+                    const double aperture =
+                        cut->faces(axis)[f].length;
+                    weight =
+                        aperture * aperture /
+                        (cut->dual(axis).group_volume[f] *
+                         dx * dy);
+                    cut_weights_[self][edge] = weight;
+                }
                 if (role == FaceRole::interior ||
                     role == FaceRole::periodic)
                 {
@@ -270,8 +300,10 @@ PressureProjection::PressureProjection (
                 {
                     // The reference pressure is half a cell
                     // from its centre.
-                    stencil.anchor += 2 * weight;
-                    diagonal += 2 * weight;
+                    const double anchor =
+                        cut ? weight : 2 * weight;
+                    stencil.anchor += anchor;
+                    diagonal += anchor;
                 }
             }
             if (!std::isfinite(diagonal))
@@ -329,9 +361,11 @@ PressureProjection::PressureProjection (
     component_sum_.resize(component_sizes_.size());
     preconditioned_.resize(stencils_.size());
     if (kind == Preconditioner::multigrid)
-        multigrid_.emplace(
-            layout.extent(), stencils_, wx_, wy_
-        );
+        multigrid_.emplace(layout.extent(),
+                           stencils_,
+                           wx_,
+                           wy_,
+                           cut_weights_);
     assembly_ms_ = elapsed(start);
 }
 
@@ -356,6 +390,15 @@ double PressureProjection::apply_stencil (
 {
     const auto &n = stencils_[index].neighbour;
     const double centre = field[index];
+    if (!cut_weights_.empty())
+    {
+        const auto &weights = cut_weights_[index];
+        return weights[0] * (centre - field[n[0]]) +
+               weights[1] * (centre - field[n[1]]) +
+               weights[2] * (centre - field[n[2]]) +
+               weights[3] * (centre - field[n[3]]) +
+               stencils_[index].anchor * centre;
+    }
     return wx_ * ((centre - field[n[0]]) +
                   (centre - field[n[1]])) +
            wy_ * ((centre - field[n[2]]) +
@@ -405,6 +448,10 @@ ProjectionReport PressureProjection::apply (
         std::max(1e-10, 1e-6 * report.before.maximum_abs);
     const auto [nx, ny] = grid_.layout().extent();
 
+    const bool cut = grid_.cut_geometry() != nullptr;
+    if (cut)
+        report.tolerance_per_s =
+            std::min(1e-7, report.tolerance_per_s);
     std::ranges::fill(correction_, 0.0);
     if (!std::isfinite(report.before.maximum_abs))
         return report;
@@ -430,6 +477,8 @@ ProjectionReport PressureProjection::apply (
                     ? 0
                     : -grid_.divergence(velocity, i, j) /
                           dt_over_density;
+            if (cut)
+                rhs_[cell] /= residual_scale_[cell];
         }
     zero_mean(rhs_);
     std::ranges::copy(rhs_, residual_.begin());
@@ -438,6 +487,9 @@ ProjectionReport PressureProjection::apply (
     report.initial_residual_pa_m2 =
         std::abs(*std::ranges::max_element(rhs_,
                                            maximum_abs));
+    if (cut)
+        report.initial_residual_pa_m2 =
+            report.before.maximum_abs / dt_over_density;
     report.final_residual_pa_m2 = report.residual_pa_m2 =
         report.initial_residual_pa_m2;
     double weighted = precondition(true, report);
@@ -476,7 +528,9 @@ ProjectionReport PressureProjection::apply (
             }
             maximum_residual =
                 std::max(maximum_residual,
-                         std::abs(residual_[i]));
+                         std::abs(residual_[i]) *
+                             (cut ? residual_scale_[i]
+                                  : 1));
         }
         report.vector_ms += elapsed(vector_start);
         ++report.iterations;
@@ -490,8 +544,10 @@ ProjectionReport PressureProjection::apply (
                  ++i)
                 report.final_residual_pa_m2 = std::max(
                     report.final_residual_pa_m2,
-                    std::abs(rhs_[i] -
-                             apply_stencil(i, correction_))
+                    std::abs(
+                        rhs_[i] -
+                        apply_stencil(i, correction_)
+                    ) * (cut ? residual_scale_[i] : 1)
                 );
             subtract_gradient(velocity,
                               correction_,
@@ -550,6 +606,16 @@ void PressureProjection::subtract_gradient (
             {
                 const auto index = face.index(i, j);
                 const auto role = face.roles[index];
+                const auto *cut = grid_.cut_geometry();
+                double face_scale = scale;
+                if (cut && (role == FaceRole::interior ||
+                            role == FaceRole::outlet))
+                    face_scale =
+                        dt_over_density *
+                        cut->faces(component)[index]
+                            .length /
+                        cut->dual(component)
+                            .group_volume[index];
                 if (role == FaceRole::interior ||
                     role == FaceRole::periodic)
                 {
@@ -558,7 +624,7 @@ void PressureProjection::subtract_gradient (
                             i - offset_x, j - offset_y
                         );
                     velocity[component][index] -=
-                        scale *
+                        face_scale *
                         (pressure[grid_.layout().cell(i,
                                                       j)] -
                          pressure[grid_.layout().cell(x,
@@ -566,7 +632,7 @@ void PressureProjection::subtract_gradient (
                 }
                 else if (role == FaceRole::outlet)
                     velocity[component][index] +=
-                        2 * scale *
+                        (cut ? face_scale : 2 * scale) *
                         pressure[grid_.layout().cell(i - 1,
                                                      j)];
             }
@@ -576,6 +642,9 @@ void PressureProjection::subtract_gradient (
 std::size_t PressureProjection::memory_bytes () const
 {
     return stencils_.capacity() * sizeof(PressureRow) +
+           cut_weights_.capacity() *
+               sizeof(std::array<double, 4>) +
+           residual_scale_.capacity() * sizeof(double) +
            anchored_.capacity() +
            (component_.capacity() +
             component_sizes_.capacity()) *
@@ -592,9 +661,19 @@ std::size_t PressureProjection::memory_bytes () const
 Solver::Solver (
     Occupancy occupancy, const Configuration &config
 )
-    : grid_(std::move(occupancy), config.boundary),
-      dt_(config.dt), viscosity_dt_(config.viscosity /
-                                    config.density * dt_),
+    : cut_(config.geometry == GeometryModel::cut_cell
+               ? std::make_optional<CutGeometry>(
+                     occupancy.layout(),
+                     Circle(config.centre, config.radius)
+                 )
+               : std::nullopt),
+      grid_(cut_ ? cut_->occupancy() : std::move(occupancy),
+            config.boundary,
+            cut_ ? &*cut_ : nullptr),
+      density_(config.density),
+      viscosity_(config.viscosity), dt_(config.dt),
+      viscosity_dt_(config.viscosity / config.density *
+                    dt_),
       dt_over_density_(dt_ / config.density),
       limit_(
           config.pressure_iterations != 0
@@ -610,6 +689,12 @@ Solver::Solver (
       projection_(grid_, config.preconditioner)
 {
     validate(config);
+    if (cut_)
+    {
+        cut_momentum_.emplace(*cut_);
+        cut_storage_bytes_ = cut_->memory_bytes() +
+                             cut_momentum_->memory_bytes();
+    }
     const auto [dx, dy] = grid_.layout().spacing();
     if (4 * (viscosity_dt_ / (dx * dx) +
              viscosity_dt_ / (dy * dy)) >
@@ -719,6 +804,32 @@ void Solver::measure_channel (
             ++count;
         }
     }
+    if (cut_)
+    {
+        const auto &d = report_.projection.after;
+        const auto domain = grid_.layout().domain();
+        const double area = domain.x * domain.y;
+        const double flux_scale =
+            area * report_.maximum_speed /
+            std::min(grid_.layout().spacing().x, dy);
+        const double roundoff =
+            128 * std::numeric_limits<double>::epsilon() *
+            flux_scale;
+        const double boundary_balance =
+            flow.outlet_flux - flow.inlet_flux;
+        flow.mass_closure_defect =
+            d.integral_m2_s - boundary_balance;
+        flow.mass_closure_bound = roundoff;
+        if (!std::isfinite(boundary_balance) ||
+            std::abs(*flow.mass_closure_defect) >
+                roundoff ||
+            std::abs(boundary_balance) >
+                area * report_.projection.tolerance_per_s +
+                    roundoff)
+            throw NumericalError(
+                "Cut-cell global volume flux did not close"
+            );
+    }
     flow.outlet_adjacent_pressure /= count;
     flow.outlet_pressure_range = high - low;
     const double significant =
@@ -729,6 +840,87 @@ void Solver::measure_channel (
             ? (initial ? 1 : backflow_steps_ + 1)
             : 0;
     flow.backflow_steps = backflow_steps_;
+}
+
+void Solver::audit_momentum ()
+{
+    auto &balance = *report_.momentum;
+    const auto &layout = grid_.layout();
+    const auto [nx, ny] = layout.extent();
+    const auto [dx, dy] = layout.spacing();
+    Vec2 force{}, absolute_force{};
+    const auto add = [&] (Vec2 traction)
+    {
+        force.x += traction.x;
+        force.y += traction.y;
+        absolute_force.x += std::abs(traction.x);
+        absolute_force.y += std::abs(traction.y);
+    };
+    for (const auto &arc : cut_->surface())
+    {
+        const double p = candidate_pressure_[arc.cell];
+        add({p * arc.normal_integral.x,
+             p * arc.normal_integral.y});
+    }
+    balance.obstacle_pressure = {dt_ * force.x,
+                                 dt_ * force.y};
+    force = {};
+    // Pressures are stored relative to the prescribed
+    // outlet.
+    for (int j = 0; j < ny; ++j)
+        add({dy * candidate_pressure_[layout.cell(0, j)],
+             0});
+    for (int i = 0; i < nx; ++i)
+        add({0,
+             dx * candidate_pressure_[layout.cell(i, 0)]});
+    for (int i = 0; i < nx; ++i)
+        add({0,
+             -dx *
+                 candidate_pressure_[layout.cell(i,
+                                                 ny - 1)]});
+
+    balance.outer_pressure = {dt_ * force.x, dt_ * force.y};
+    balance.pressure = {balance.obstacle_pressure.x +
+                            balance.outer_pressure.x,
+                        balance.obstacle_pressure.y +
+                            balance.outer_pressure.y};
+    balance.change = cut_momentum_->change(velocity_,
+                                           candidate_,
+                                           density_);
+    const double epsilon =
+        std::numeric_limits<double>::epsilon();
+    for (const auto axis : {horizontal, vertical})
+    {
+        const auto value = [axis] (const Vec2 &v)
+        { return axis == horizontal ? v.x : v.y; };
+        double state_scale = 0;
+        const auto &volume = cut_->dual(axis).group_volume;
+        for (std::size_t i = 0; i < volume.size(); ++i)
+            state_scale += density_ * volume[i] *
+                           (std::abs(candidate_[axis][i]) +
+                            std::abs(velocity_[axis][i]));
+        double &bound = axis == horizontal
+                            ? balance.residual_bound.x
+                            : balance.residual_bound.y;
+        bound +=
+            256 * epsilon *
+            (state_scale + dt_ * value(absolute_force));
+        double &defect = axis == horizontal
+                             ? balance.defect.x
+                             : balance.defect.y;
+        defect = value(balance.change) -
+                 (value(balance.advective) +
+                  value(balance.outer_viscous) +
+                  value(balance.obstacle_viscous) +
+                  value(balance.constraint) +
+                  value(balance.pressure));
+        if (!std::isfinite(defect) ||
+            std::abs(defect) > bound)
+            throw NumericalError(
+                "Cut-cell coupled momentum impulse did not "
+                "close"
+            );
+    }
 }
 
 void Solver::initialise (
@@ -744,6 +936,7 @@ void Solver::initialise (
     measure_channel(candidate_pressure_, true);
     velocity_.swap(candidate_);
     pressure_.swap(candidate_pressure_);
+    wall_force_.clear();
     initialised_ = true;
     steps_ = 0;
     report_.accepted = true;
@@ -759,10 +952,21 @@ void Solver::advance ()
         throw NumericalError(
             "Simulation time is outside the supported range"
         );
-    numerical::advect(grid_, velocity_, dt_, advected_);
-    numerical::diffuse(
-        grid_, advected_, viscosity_dt_, candidate_
-    );
+    if (cut_momentum_)
+        report_.momentum =
+            cut_momentum_->predict(velocity_,
+                                   density_,
+                                   viscosity_,
+                                   dt_,
+                                   candidate_,
+                                   candidate_wall_force_);
+    else
+    {
+        numerical::advect(grid_, velocity_, dt_, advected_);
+        numerical::diffuse(
+            grid_, advected_, viscosity_dt_, candidate_
+        );
+    }
     projection_.subtract_gradient(candidate_,
                                   pressure_,
                                   dt_over_density_);
@@ -774,7 +978,11 @@ void Solver::advance ()
                              [] (double p)
                              { return std::isfinite(p); }))
         throw NumericalError("Non-finite pressure");
+    if (cut_)
+        audit_momentum();
     measure_channel(candidate_pressure_, false);
+    if (cut_)
+        wall_force_.swap(candidate_wall_force_);
     velocity_.swap(candidate_);
     pressure_.swap(candidate_pressure_);
     ++steps_;
@@ -784,7 +992,11 @@ void Solver::advance ()
 
 std::size_t Solver::memory_bytes () const
 {
-    std::size_t bytes = grid_.occupancy().cells().size() +
+    std::size_t bytes = cut_storage_bytes_ +
+                        (wall_force_.capacity() +
+                         candidate_wall_force_.capacity()) *
+                            sizeof(Vec2) +
+                        grid_.occupancy().cells().size() +
                         projection_.memory_bytes() +
                         (pressure_.capacity() +
                          candidate_pressure_.capacity()) *
