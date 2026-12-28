@@ -63,3 +63,17 @@ on the cylinder with separate arrow scales. **0** shows the local total
 traction and a gold arrow for the direction of the integrated force.
 The panel labels the drag (+x) and lift (+y) in N/m of span and gives
 dimensionless coefficients when the flow has a non-zero inlet reference.
+
+## Vorticity, probes and histories
+
+**V** switches to vorticity. Blue indicates negative rotation, amber positive
+rotation and the colour bar marks zero. Grey cells show where the stencil
+has insufficient fluid support. A fixed scale displays its saturated-cell
+count and permits comparison across frames.
+
+**P** toggles configured world-space probes. The markers show their IDs and
+the panel gives velocity components, speed in m/s, gauge-relative pressure
+in Pa and vorticity in s⁻¹. Invalid probes show their validity state.
+**F** shows separate pressure, viscous and total contributions for drag and
+lift in N/m of span. The plot uses accepted simulation time in seconds.
+The recorded CSV files allow independent inspection of both histories.

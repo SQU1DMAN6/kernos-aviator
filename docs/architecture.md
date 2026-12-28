@@ -124,3 +124,55 @@ libX11 and xprop under X.Org permissive licences, ImageMagick under its
 project licence, and the installed FFmpeg and libx264 to encode H.264. The
 project links no capture or encoding library and distributes no bundled copies
 of these tools.
+
+## Accepted diagnostic histories
+
+The application observes the initialised state and every successful solver
+advance through one callback shared by SDL3 and headless runs. Rejected
+candidates produce no physical measurement rows. The flow field caches
+accepted-step vorticity and cross-strain values, and probes cache their
+static interpolation support. The force view retains at most 2,048
+accepted samples. It begins tracking on entry if history tracking was
+previously inactive. The recorder streams CSV independently of frame
+presentation. Optional cut-cell work accumulation observes the predictor
+and pressure updates and is consumed after acceptance.
+
+### Output conventions
+
+- `--force-history PATH`, `--probe-history PATH` and `--energy-history PATH`
+  each write a CSV and a `PATH.meta.json` sidecar. The sidecar uses schema
+  version 1 and records geometry qualification, numerical configuration,
+  probe positions, pressure gauge and accepted-step stride. Rows start with
+  `step,time_s`. Sample zero and exact multiples of `--history-every N`
+  are recorded. Between CSV samples the energy budget measures consecutive
+  accepted steps. The final snapshot may fall between samples.
+- Force component columns ending in `_n_m` contain N/m of span.
+  `drag_n_m` and `lift_n_m` are the +x and +y components of total force.
+  `dynamic_pressure_pa`, `cd` and `cl` give the reference dynamic pressure
+  and dimensionless coefficients. `initial` identifies the initial state,
+  including the cut-cell wall reaction placeholder. `no-surface` marks an
+  unobstructed domain.
+- Probe rows retain configuration order. `status` distinguishes `valid`,
+  `outside-domain`, `inside-solid`, `insufficient-support` and `disabled`.
+  Columns ending in `_m_s`, `_pa_relative` and `_per_s` use m/s,
+  gauge-relative Pa and s⁻¹. Blanks indicate unavailable quantities in CSV.
+  JSON uses `null`.
+- Energy columns ending in `_j_m`, `_w_m` and `_m2_s` use J/m, W/m and
+  m²/s per span. `strain_coverage` is the supported fluid-area fraction.
+  `qualification` describes the physical budget's coverage and
+  `operator_*` columns belong to the separate cut-cell work ledger.
+  Step zero contains stored energy and instantaneous resolved powers
+  without a timestep rate or work residual.
+- `--snapshot-diagnostics` appends `flow_diagnostics` after the schema-2
+  fields. It contains versioned metadata, accepted step and time,
+  row-major `vorticity_per_s`, probes ordered by `probe_value_columns`,
+  and the latest energy result. The existing `surface_forces` object
+  remains available and the histories stay in CSV.
+- JSON Lines `measurement` events record calculation time, stream
+  insertion time and workspace bytes. Solver time includes optional
+  accumulation of cut-cell work. File flushing and sidecars also contribute
+  to process wall time. Frame events report rendering and presentation costs.
+- `tools/analyse_wake.py` reads the force and probe CSVs and sidecars. Its
+  versioned JSON records intervals, spectra, frequency, Strouhal number
+  and qualification. `periodic-signal` describes one run. The matched
+  study reports spatial, temporal and boundary sensitivity separately.

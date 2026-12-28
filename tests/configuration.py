@@ -4,7 +4,7 @@ import sys
 
 app = sys.argv[1]
 for options, status, message in (
-    (["--help"], 0, "Kernos Aviator 0.0.3"),
+    (["--help"], 0, "Kernos Aviator 0.0.4"),
     (["--headless", "--grid", "31", "19"], 0, ""),
     (["--density", "0"], 2, "density"),
     (["--viscosity", "-1"], 2, "viscosity"),
@@ -23,6 +23,14 @@ for options, status, message in (
     (["--geometry", "other"], 2, "Unknown geometry"),
     (["--geometry", "cut-cell"], 2, "requires the open-cylinder"),
     (["--scenario", "channel", "--geometry", "cut-cell"], 2, "requires the open-cylinder"),
+    (["--probe", "bad id", "1", "2"], 2, "probe ID"),
+    (["--probe", "same", "1", "2", "--probe", "same", "2", "1"], 2, "duplicate probe ID"),
+    (["--probe", "at", "nan", "2"], 2, "Invalid number"),
+    (["--disable-probe", "missing"], 2, "Unknown probe ID"),
+    (["--wake-probe", "inside", ".3", "0", "--scenario", "open-cylinder"], 2, "Invalid probe position"),
+    (["--history-every", "0"], 2, "History interval must be positive"),
+    (["--channel-start", "rest"], 2, "requires a channel"),
+    (["--vorticity-range", "0"], 2, "Vorticity range must be positive"),
     (["--other"], 2, "Unknown option"),
 ):
     result = subprocess.run([app, *options], text=True, capture_output=True)

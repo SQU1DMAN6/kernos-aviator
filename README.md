@@ -1,6 +1,6 @@
 # Kernos Aviator
 
-Kernos Aviator v0.0.3 simulates viscous, incompressible flow in a
+Kernos Aviator v0.0.4 simulates viscous, incompressible flow in a
 two-dimensional enclosure or a sustained channel with a stationary cylinder. It presents the computed fields through
 a software framebuffer on Linux. The same solver supports headless validation
 and exports full numerical fields for analysis.
@@ -67,6 +67,23 @@ traction with the resultant. Surface views show cylinder loads per metre
 of span. The JSON and CSV exports contain the individual surface segments
 and their traction values. The [milestone record](docs/changes/0.0.3.md)
 describes the force convergence checks and the scope of the experimental solver.
+
+## Flow diagnostics
+
+Use **V** for vorticity, **P** for configured probes and **F** for the
+force-history view. World locations use metres and wake offsets use cylinder
+diameters. Probe and force CSVs can be analysed independently of the solver.
+
+```sh
+build/release/kernos-aviator --headless --scenario open-cylinder --steps 400 \
+  --wake-probe near 2 0 --wake-probe far 4 0 --history-every 5 \
+  --force-history build/forces.csv --probe-history build/probes.csv \
+  --energy-history build/energy.csv --snapshot build/state.json --snapshot-diagnostics
+python3 tools/analyse_wake.py build/forces.csv build/probes.csv --output build/wake.json
+```
+
+The analyser can identify a periodic signal when the recorded interval
+supports one. A short run may return an inconclusive result.
 
 ## Technical documentation
 

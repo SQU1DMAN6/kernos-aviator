@@ -103,7 +103,8 @@ MomentumBalance CutMomentum::predict (
     double viscosity,
     double dt,
     Velocity &velocity,
-    std::vector<Vec2> &wall_force
+    std::vector<Vec2> &wall_force,
+    OperatorWork *work
 )
 {
     MomentumBalance report;
@@ -225,6 +226,11 @@ MomentumBalance CutMomentum::predict (
                 "converge"
             );
 
+        const auto midpoint = [&] (int i)
+        {
+            return i < 0 ? 0.0
+                         : .5 * (old[axis][i] + state[i]);
+        };
         double budget = 0;
         double largest = 0;
         double constraint = 0;
@@ -237,6 +243,16 @@ MomentumBalance CutMomentum::predict (
                 const double rhs = neighbour_rhs(i);
                 const double residual = lhs - rhs;
                 scale += std::abs(lhs) + std::abs(rhs);
+                if (work)
+                {
+                    const double power =
+                        midpoint(static_cast<int>(i)) *
+                        residual;
+                    if (field.rows[i].fixed)
+                        work->constraint += power;
+                    else
+                        work->row_bound += std::abs(power);
+                }
                 if (field.rows[i].fixed)
                     constraint += residual;
                 else
@@ -255,6 +271,34 @@ MomentumBalance CutMomentum::predict (
                 }
             }
 
+        if (work)
+            for (const auto &link : links)
+            {
+                const double q = density * link.flux(old);
+                const bool inlet =
+                    link.boundary == CutBoundary::inlet;
+                const double exterior =
+                    inlet && axis == 0
+                        ? old[axis][link.plus]
+                        : 0;
+                const double left = link.minus < 0
+                                        ? exterior
+                                        : state[link.minus];
+                const double right = link.plus < 0
+                                         ? exterior
+                                         : state[link.plus];
+                const double dual_test =
+                    midpoint(link.plus) -
+                    midpoint(link.minus);
+                work->advection +=
+                    dual_test * q * (q >= 0 ? left : right);
+                if (link.boundary != CutBoundary::outlet &&
+                    !(inlet && axis == 0))
+                    work->viscosity +=
+                        dual_test * viscosity *
+                        link.length / link.distance *
+                        (left - right);
+            }
         double advective = 0;
         double outer_viscous = 0;
         for (const auto &link : links)
@@ -297,6 +341,12 @@ MomentumBalance CutMomentum::predict (
             (axis == 0 ? wall_force[k].x
                        : wall_force[k].y) = force_on_solid;
             obstacle -= force_on_solid;
+            if (work)
+                work->viscosity -=
+                    midpoint(
+                        geometry_.surface()[k].dual[axis]
+                    ) *
+                    force_on_solid;
         }
         (axis == 0 ? report.advective.x
                    : report.advective.y) = advective * dt;

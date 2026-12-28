@@ -434,7 +434,10 @@ double PressureProjection::precondition (
 }
 
 ProjectionReport PressureProjection::apply (
-    Velocity &velocity, double dt_over_density, int limit
+    Velocity &velocity,
+    double dt_over_density,
+    int limit,
+    double *pressure_work
 )
 {
     ProjectionReport report;
@@ -551,7 +554,8 @@ ProjectionReport PressureProjection::apply (
                 );
             subtract_gradient(velocity,
                               correction_,
-                              dt_over_density);
+                              dt_over_density,
+                              pressure_work);
             report.after = divergence(grid_, velocity);
             report.residual_pa_m2 =
                 report.after.maximum_abs / dt_over_density;
@@ -590,7 +594,8 @@ void PressureProjection::add_correction (
 void PressureProjection::subtract_gradient (
     Velocity &velocity,
     const std::vector<double> &pressure,
-    double dt_over_density
+    double dt_over_density,
+    double *pressure_work
 ) const
 {
     const auto [dx, dy] = grid_.layout().spacing();
@@ -616,6 +621,9 @@ void PressureProjection::subtract_gradient (
                             .length /
                         cut->dual(component)
                             .group_volume[index];
+                const double before =
+                    velocity[component][index];
+                double jump = 0;
                 if (role == FaceRole::interior ||
                     role == FaceRole::periodic)
                 {
@@ -623,18 +631,30 @@ void PressureProjection::subtract_gradient (
                         grid_.cell_coordinates(
                             i - offset_x, j - offset_y
                         );
+                    jump =
+                        pressure[grid_.layout().cell(i,
+                                                     j)] -
+                        pressure[grid_.layout().cell(x, y)];
                     velocity[component][index] -=
-                        face_scale *
-                        (pressure[grid_.layout().cell(i,
-                                                      j)] -
-                         pressure[grid_.layout().cell(x,
-                                                      y)]);
+                        face_scale * jump;
                 }
                 else if (role == FaceRole::outlet)
-                    velocity[component][index] +=
-                        (cut ? face_scale : 2 * scale) *
+                {
+                    const double p =
                         pressure[grid_.layout().cell(i - 1,
                                                      j)];
+                    velocity[component][index] +=
+                        (cut ? face_scale : 2 * scale) * p;
+                    jump = -p;
+                }
+                if (pressure_work && cut && jump != 0)
+                    *pressure_work -=
+                        .5 *
+                        (before +
+                         velocity[component][index]) *
+                        cut->faces(component)[index]
+                            .length *
+                        jump;
             }
     }
 }
@@ -689,6 +709,9 @@ Solver::Solver (
       projection_(grid_, config.preconditioner)
 {
     validate(config);
+    measure_work_ =
+        cut_ && (config.snapshot_diagnostics ||
+                 !config.energy_history.empty());
     if (cut_)
     {
         cut_momentum_.emplace(*cut_);
@@ -748,9 +771,14 @@ void Solver::check_velocity (
 void Solver::project ()
 {
     const auto start = Clock::now();
-    report_.projection = projection_.apply(candidate_,
-                                           dt_over_density_,
-                                           limit_);
+    report_.projection = projection_.apply(
+        candidate_,
+        dt_over_density_,
+        limit_,
+        report_.operator_work
+            ? &report_.operator_work->pressure
+            : nullptr
+    );
     report_.pressure_ms = elapsed(start);
     if (!report_.projection.converged)
         throw NumericalError(
@@ -952,14 +980,19 @@ void Solver::advance ()
         throw NumericalError(
             "Simulation time is outside the supported range"
         );
+    if (measure_work_)
+        report_.operator_work.emplace();
     if (cut_momentum_)
-        report_.momentum =
-            cut_momentum_->predict(velocity_,
-                                   density_,
-                                   viscosity_,
-                                   dt_,
-                                   candidate_,
-                                   candidate_wall_force_);
+        report_.momentum = cut_momentum_->predict(
+            velocity_,
+            density_,
+            viscosity_,
+            dt_,
+            candidate_,
+            candidate_wall_force_,
+            report_.operator_work ? &*report_.operator_work
+                                  : nullptr
+        );
     else
     {
         numerical::advect(grid_, velocity_, dt_, advected_);
@@ -967,9 +1000,14 @@ void Solver::advance ()
             grid_, advected_, viscosity_dt_, candidate_
         );
     }
-    projection_.subtract_gradient(candidate_,
-                                  pressure_,
-                                  dt_over_density_);
+    projection_.subtract_gradient(
+        candidate_,
+        pressure_,
+        dt_over_density_,
+        report_.operator_work
+            ? &report_.operator_work->pressure
+            : nullptr
+    );
     project();
     std::ranges::copy(pressure_,
                       candidate_pressure_.begin());

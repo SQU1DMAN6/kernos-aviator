@@ -10,6 +10,7 @@ struct WindowEvents
 {
     bool quit{};
     bool changed_view{};
+    bool toggle_probes{};
     bool toggle_pause{};
     bool resized{};
     View view{};

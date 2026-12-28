@@ -56,14 +56,18 @@ class PressureProjection
         const Grid &grid,
         Preconditioner kind = Preconditioner::jacobi
     );
-    ProjectionReport apply (Velocity &velocity,
-                            double dt_over_density,
-                            int limit);
+    ProjectionReport
+    apply (Velocity &velocity,
+           double dt_over_density,
+           int limit,
+           double *pressure_work = nullptr);
     void add_correction (std::vector<double> &pressure);
-    void
-    subtract_gradient (Velocity &velocity,
-                       const std::vector<double> &pressure,
-                       double dt_over_density) const;
+    void subtract_gradient (
+        Velocity &velocity,
+        const std::vector<double> &pressure,
+        double dt_over_density,
+        double *pressure_work = nullptr
+    ) const;
     std::size_t memory_bytes () const;
 
   private:
@@ -106,6 +110,7 @@ struct StepReport
     ProjectionReport projection;
     std::optional<ChannelReport> channel;
     std::optional<MomentumBalance> momentum;
+    std::optional<OperatorWork> operator_work;
     double maximum_speed{};
     double courant{};
     double solver_ms{};
@@ -179,5 +184,6 @@ class Solver
     std::size_t steps_{};
     std::size_t backflow_steps_{};
     bool initialised_{};
+    bool measure_work_{};
 };
 } // namespace aviator

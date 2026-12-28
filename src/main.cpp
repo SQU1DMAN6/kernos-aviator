@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL_main.h>
 #endif
+#include "aviator/measurements.hpp"
 #include "aviator/output.hpp"
 
 #include <algorithm>
@@ -35,11 +36,30 @@ Occupancy make_occupancy (
     return occupancy;
 }
 
+void observe (
+    const Solver &solver,
+    Diagnostics &diagnostics,
+    Measurements &measurements,
+    std::string_view event,
+    View view,
+    bool show_probes
+)
+{
+    diagnostics.step(solver, event);
+    if (measurements.active() || view == View::vorticity ||
+        view == View::force_history || show_probes)
+    {
+        measurements.accepted(solver, view, show_probes);
+        diagnostics.measurement(solver, measurements);
+    }
+}
+
 #ifdef AVIATOR_WINDOW
 void show_window (
     const Configuration &config,
     Solver &solver,
-    Diagnostics &diagnostics
+    Diagnostics &diagnostics,
+    Measurements &measurements
 )
 {
     using Clock = std::chrono::steady_clock;
@@ -50,7 +70,13 @@ void show_window (
     Visualisation visualisation(config);
     diagnostics.run(config, window.driver());
     solver.initialise(config.initial_velocity);
-    diagnostics.step(solver, "initial");
+    bool show_probes = !config.probes.empty();
+    observe(solver,
+            diagnostics,
+            measurements,
+            "initial",
+            config.view,
+            show_probes);
 
     auto previous = Clock::now();
     double pending = 0;
@@ -67,6 +93,8 @@ void show_window (
             view = events.view;
         if (events.toggle_pause)
             paused = !paused;
+        if (events.toggle_probes)
+            show_probes = !show_probes;
 
         const double wall_seconds =
             std::chrono::duration<double>(start - previous)
@@ -86,7 +114,12 @@ void show_window (
         {
             pending -= config.dt;
             solver.advance();
-            diagnostics.step(solver, "step");
+            observe(solver,
+                    diagnostics,
+                    measurements,
+                    "step",
+                    view,
+                    show_probes);
         }
         double dropped = 0;
         if (pending >= config.dt)
@@ -98,6 +131,9 @@ void show_window (
         }
 
         const auto draw_start = Clock::now();
+        measurements.prepare_view(solver,
+                                  view,
+                                  show_probes);
         visualisation.draw(
             frame,
             solver,
@@ -105,7 +141,9 @@ void show_window (
             {wall_seconds > 0.001 ? 1 / wall_seconds : 0,
              previous_frame_ms,
              paused,
-             true}
+             true},
+            measurements,
+            show_probes
         );
         const auto present_start = Clock::now();
         window.present(frame);
@@ -137,23 +175,45 @@ void show_window (
 void run_headless (
     const Configuration &config,
     Solver &solver,
-    Diagnostics &diagnostics
+    Diagnostics &diagnostics,
+    Measurements &measurements
 )
 {
     diagnostics.run(config, "headless");
     solver.initialise(config.initial_velocity);
-    diagnostics.step(solver, "initial");
+    const bool show_probes =
+        !config.frame.empty() && !config.probes.empty();
+    const auto view = config.view == View::force_history
+                          ? config.view
+                          : View::velocity;
+    observe(solver,
+            diagnostics,
+            measurements,
+            "initial",
+            view,
+            false);
     while (solver.steps() < config.steps)
     {
         solver.advance();
-        diagnostics.step(solver, "step");
+        observe(solver,
+                diagnostics,
+                measurements,
+                "step",
+                view,
+                false);
     }
     if (!config.frame.empty())
     {
+        measurements.prepare_view(solver,
+                                  config.view,
+                                  show_probes);
         Framebuffer frame(config.framebuffer);
-        Visualisation(config).draw(
-            frame, solver, config.view, {}
-        );
+        Visualisation(config).draw(frame,
+                                   solver,
+                                   config.view,
+                                   {},
+                                   measurements,
+                                   show_probes);
         frame.save_ppm(config.frame);
     }
 }
@@ -170,13 +230,20 @@ int run (
 #endif
     Diagnostics diagnostics(config.diagnostics);
     Solver solver(make_occupancy(config), config);
+    Measurements measurements(solver.grid(),
+                              config,
+                              !config.headless);
     try
     {
         if (config.headless)
-            run_headless(config, solver, diagnostics);
+            run_headless(
+                config, solver, diagnostics, measurements
+            );
 #ifdef AVIATOR_WINDOW
         else
-            show_window(config, solver, diagnostics);
+            show_window(
+                config, solver, diagnostics, measurements
+            );
 #endif
     }
     catch (const NumericalError &error)
@@ -185,15 +252,38 @@ int run (
         diagnostics.close();
         if (solver.initialised() &&
             !config.snapshot.empty())
-            save_snapshot(config.snapshot, solver, config);
+            save_snapshot(config.snapshot,
+                          solver,
+                          config,
+                          &measurements);
+        throw;
+    }
+    catch (const std::ios_base::failure &)
+    {
+        if (solver.initialised() &&
+            !config.snapshot.empty())
+            try
+            {
+                save_snapshot(config.snapshot,
+                              solver,
+                              config,
+                              &measurements);
+            }
+            catch (const std::ios_base::failure &)
+            {
+                // Preserve the original output failure.
+            }
         throw;
     }
     if (!config.snapshot.empty())
-        save_snapshot(config.snapshot, solver, config);
+        save_snapshot(
+            config.snapshot, solver, config, &measurements
+        );
     if (!config.surface_csv.empty())
         save_surface_csv(config.surface_csv,
                          solver,
                          config);
+    measurements.close();
     diagnostics.close();
     const auto &report = solver.report();
     std::cout << "Accepted " << solver.steps()

@@ -119,3 +119,25 @@ isolated timings throughout. `--jobs N` runs the refinement cases in
 parallel while the three timing repeats still run in sequence. Gate results
 are reported independently in `refinement-summary.json`, including failed
 component criteria.
+
+## 0.0.4 flow diagnostics and wake
+
+```sh
+make -j test
+make -j CONFIG=debug test
+make -j CONFIG=headless test
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 make -j CONFIG=sanitisers test
+python3 tests/wake_study.py build/release/kernos-aviator evidence/0.0.4/004-E
+PYTHONDONTWRITEBYTECODE=1 python3 tests/report_wake.py evidence/0.0.4/004-E
+python3 tests/diagnostic_benchmark.py build/release/kernos-aviator evidence/0.0.4/004-F/performance
+```
+
+The wake study runs an 80 s trajectory for each Re = 100 case. Use
+`--cases` to rerun a single case and `--jobs` for concurrent execution.
+The centreline probes are at 2, 4 and 8 cylinder diameters, with an
+off-centre probe at 4 diameters. Each run writes a command receipt with
+an executable SHA-256. The comparison script reads matching accepted
+histories independently. The benchmark records three repeats with and
+without histories, plus dummy-window rendering. Use the X11 replay's
+`--diagnostic-views` option to capture the new views and compare live force,
+probe and energy histories against the headless run.

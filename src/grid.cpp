@@ -193,7 +193,8 @@ Velocity Grid::initial_velocity (
         const auto &face = faces_[horizontal];
         for (int j = 0; j < face.extent.height; ++j)
             for (int i = 0; i < face.extent.width; ++i)
-                if (face.active(i, j))
+                if (face.active(i, j) &&
+                    (!boundary_.channel_rest || i == 0))
                     velocity[horizontal][face.index(i, j)] =
                         inlet_velocity(j);
         return velocity;

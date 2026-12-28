@@ -17,6 +17,10 @@ views = [("2", "vectors"), ("3", "streamlines"), ("4", "pressure")]
 if surface_views:
     views.extend(zip("567890", ("surface-pressure", "surface-shear", "surface-normals",
                                  "pressure-traction", "viscous-traction", "total-force")))
+diagnostic_views = "--diagnostic-views" in scenario
+if diagnostic_views:
+    scenario.remove("--diagnostic-views")
+    views.extend((("v", "vorticity"), ("f", "force-history")))
 environment = {**os.environ, "SDL_VIDEO_DRIVER": "x11"}
 xlib = c.CDLL("libX11.so.6")
 Display, Window = c.c_void_p, c.c_ulong
@@ -86,7 +90,14 @@ if not display:
 log = folder / "desktop-events.jsonl"
 snapshot = folder / "desktop-final.json"
 recording = None
-process = subprocess.Popen([app, *scenario, "--diagnostics", log, "--snapshot", snapshot],
+def history_options(prefix):
+    return ([arg for kind in ("force", "probe", "energy")
+             for arg in (f"--{kind}-history", folder / f"{prefix}-{kind}.csv")]
+            if diagnostic_views else [])
+
+
+process = subprocess.Popen([app, *scenario, *history_options("desktop"),
+                            "--diagnostics", log, "--snapshot", snapshot],
                            env=environment)
 try:
     for _ in range(60):
@@ -98,6 +109,8 @@ try:
     else:
         raise RuntimeError("No desktop window found for the Aviator process")
     print(f"Capturing only Aviator window {hex(window)} (PID {process.pid})", flush=True)
+    if diagnostic_views:
+        key(display, window, "p")
     time.sleep(.35)
     capture(window, folder / "desktop-velocity.png")
     with (folder / "video-capture.log").open("w") as video_log:
@@ -114,6 +127,10 @@ try:
             key(display, window, action)
             time.sleep(.25)
             capture(window, folder / f"desktop-{view}.png")
+            if diagnostic_views and view == "vorticity":
+                key(display, window, "p")
+                time.sleep(.2)
+                capture(window, folder / "desktop-probes.png")
         assert recording.wait(timeout=10) == 0, (folder / "video-capture.log")
     key(display, window, "space")
     xlib.XResizeWindow(display, window, 900, 600)
@@ -141,7 +158,12 @@ resized = [event for event in view_frames if all(abs(value - target) <= 2
 assert len(resized) >= 5 and len({event["step"] for event in resized[-5:]}) == 1
 steps = json.loads(snapshot.read_text())["step"]
 reference = folder / "desktop-headless-reference.json"
-subprocess.run([app, *scenario, "--headless", "--steps", str(steps), "--snapshot", reference],
+subprocess.run([app, *scenario, *history_options("headless"), "--headless",
+                "--steps", str(steps), "--snapshot", reference],
                check=True)
 assert snapshot.read_bytes() == reference.read_bytes()
+if diagnostic_views:
+    for kind in ("force", "probe", "energy"):
+        assert (folder / f"desktop-{kind}.csv").read_bytes() == (folder / f"headless-{kind}.csv").read_bytes()
+    print("Accepted force, probe and energy histories match headless byte for byte")
 print(f"All modes, paused resize, clean exit and identical headless state after {steps} steps")

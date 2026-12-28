@@ -8,6 +8,7 @@
 
 namespace aviator
 {
+class Measurements;
 class Diagnostics
 {
   public:
@@ -17,6 +18,8 @@ class Diagnostics
     void step (const Solver &solver,
                std::string_view event,
                std::string_view reason = {});
+    void measurement (const Solver &solver,
+                      const Measurements &measurements);
     void frame (const Solver &solver,
                 View view,
                 Extent window,
@@ -32,7 +35,8 @@ class Diagnostics
 
 void save_snapshot (const std::filesystem::path &path,
                     const Solver &solver,
-                    const Configuration &config);
+                    const Configuration &config,
+                    Measurements *measurements = nullptr);
 void save_surface_csv (const std::filesystem::path &path,
                        const Solver &solver,
                        const Configuration &config);

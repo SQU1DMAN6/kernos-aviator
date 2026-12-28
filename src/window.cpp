@@ -78,6 +78,18 @@ WindowEvents Window::poll ()
             result.quit = true;
         else if (key == SDLK_SPACE)
             result.toggle_pause = !result.toggle_pause;
+        else if (key == SDLK_P)
+            result.toggle_probes = !result.toggle_probes;
+        else if (key == SDLK_F)
+        {
+            result.changed_view = true;
+            result.view = View::force_history;
+        }
+        else if (key == SDLK_V)
+        {
+            result.changed_view = true;
+            result.view = View::vorticity;
+        }
         else if ((key >= SDLK_1 && key <= SDLK_9) ||
                  key == SDLK_0)
         {

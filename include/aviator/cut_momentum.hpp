@@ -16,6 +16,12 @@ struct MomentumBalance
     int sweeps{};
 };
 
+struct OperatorWork
+{
+    double advection{}, viscosity{}, constraint{},
+        pressure{}, row_bound{};
+};
+
 class CutMomentum
 {
   public:
@@ -25,7 +31,8 @@ class CutMomentum
                              double viscosity,
                              double dt,
                              Velocity &velocity,
-                             std::vector<Vec2> &wall_force);
+                             std::vector<Vec2> &wall_force,
+                             OperatorWork *work = nullptr);
     Vec2 change (const Velocity &before,
                  const Velocity &after,
                  double density) const;

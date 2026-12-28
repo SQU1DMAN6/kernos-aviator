@@ -1,4 +1,5 @@
 #include "aviator/output.hpp"
+#include "aviator/measurements.hpp"
 #include "aviator/surface.hpp"
 
 #include <iomanip>
@@ -402,6 +403,21 @@ void Diagnostics::step (
     file_ << "}\n";
 }
 
+void Diagnostics::measurement (
+    const Solver &solver, const Measurements &measurements
+)
+{
+    if (file_.is_open())
+        file_ << "{\"schema_version\":2,\"event\":"
+                 "\"measurement\",\"step\":"
+              << solver.steps() << ",\"calculation_ms\":"
+              << measurements.calculation_ms()
+              << ",\"output_ms\":"
+              << measurements.output_ms()
+              << ",\"diagnostic_bytes\":"
+              << measurements.memory_bytes() << "}\n";
+}
+
 void Diagnostics::frame (
     const Solver &solver,
     View view,
@@ -434,7 +450,8 @@ void Diagnostics::close ()
 void save_snapshot (
     const std::filesystem::path &path,
     const Solver &solver,
-    const Configuration &config
+    const Configuration &config,
+    Measurements *measurements
 )
 {
     std::ofstream out;
@@ -491,6 +508,11 @@ void save_snapshot (
         surface(out, measure_surface(solver, config));
     else
         out << "null";
+    if (measurements && config.snapshot_diagnostics)
+    {
+        out << ",\"flow_diagnostics\":";
+        measurements->snapshot(out, solver);
+    }
     out << "}\n";
     out.close();
 }

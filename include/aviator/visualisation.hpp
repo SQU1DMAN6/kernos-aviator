@@ -5,6 +5,7 @@
 
 namespace aviator
 {
+class Measurements;
 struct FrameStatus
 {
     double frames_per_second{};
@@ -20,7 +21,9 @@ class Visualisation
     void draw (Framebuffer &frame,
                const Solver &solver,
                View view,
-               FrameStatus status) const;
+               FrameStatus status,
+               const Measurements &measurements,
+               bool show_probes) const;
 
   private:
     Configuration config_;

@@ -168,3 +168,78 @@ solid mask, steps that reach the edge of the domain, and invalid numerical
 samples. Stagnation and the tracing budget end the line normally. These
 lines visualise the instantaneous field; the solver does not advect
 particles or implement three-dimensional turbulence.
+
+## Vorticity and fixed probes
+
+At MAC vertex (i,j), the two derivatives are
+[v(i,j) − v(i−1,j)] / dx and [u(i,j) − u(i,j−1)] / dy.
+Their difference is the circulation of the vertex-centred rectangle divided
+by its area. The mean of the four corner values gives pressure-cell-centred
+vorticity in s⁻¹. Positive values indicate anticlockwise rotation.
+Differentiation uses the accepted face field and wraps canonical periodic
+faces. A vertex requires four regular fluid cells and four active velocity
+faces. Cut-cell faces must represent their own regular dual volumes without
+attached fragments. Cells with an unsupported corner have unavailable
+vorticity. This leaves a collar near walls and the cylinder.
+
+A probe's location is in SI world coordinates. A wake probe uses offsets in
+diameters from the cylinder centre. Bilinear weights are calculated on the
+native lattice of each quantity. Only positive-weight samples are required,
+so a measurement at an exact storage location uses that sample directly.
+The fluid-support check covers the interpolation rectangle and uses the
+analytic circle in cut-cell geometry. Individual quantities may be
+unavailable even when other values at the same probe are valid. Pressure
+retains the outlet-relative or component-mean gauge. The upper edge of a
+periodic axis represents its canonical seam. A probe on a physical domain
+face can report quantities supported by the interior and open face samples.
+
+## Energy diagnostics
+
+Stored kinetic energy per unit span is the sum of ρ V u² / 2 over the
+horizontal dual volumes plus the corresponding ρ V v² / 2 sum over the
+vertical volumes. In cell-centre mode each fluid cell contributes two
+half-cells per component. Periodic seams share a canonical face. The
+cut-cell sum uses grouped dual volumes. This weights each component once
+over the fluid area.
+
+The physical budget uses accepted fields. Inlet power is positive into the
+domain and outlet power is positive out. Kinetic transport uses the normal
+volume flux times ρ |u|² / 2. The inlet tangential velocity is prescribed
+zero. The outgoing outlet tangential velocity uses the nearest interior
+vertical faces. Pressure work uses outlet-relative pressure from
+inlet-adjacent cells and the prescribed reference at the outlet. Stationary
+walls supply zero work. The physical work needed to maintain the prescribed
+inlet beyond resolved transport and pressure terms is unavailable. Legacy
+outlet backflow has unknown incoming energy. Cut-cell backflow has zero
+incoming energy under the existing zero external momentum model. The
+budget reports backflow volume when present.
+
+Viscous power is the integral of μ [2 uₓ² + 2 vᵧ² + (uᵧ + vₓ)²] over
+supported fluid. Normal derivatives use opposing MAC faces and the cross
+derivative uses the mean of four supported corner stencils. The coverage
+fraction exposes missing wall and cut-cell terms. The resolved residual
+subtracts the trapezoidal mean of resolved powers over the latest accepted
+timestep from the stored-energy rate.
+
+The separate cut-cell operator ledger uses the midpoint of the predictor
+velocity pair as its discrete energy test function. It contracts the frozen
+upwind flux, diffusion flux, wall friction and prescribed-face reaction with
+that midpoint. Each pressure update contributes the pressure difference
+times the aperture and midpoint velocity with the action of the gradient
+on the fluid. The full-stage discrepancy is compared with the weighted
+row residual and a roundoff allowance. The operator diffusion work and the
+physical strain estimate have different discretisations.
+
+## Wake analysis and qualification
+
+The offline analysis checks CSV provenance and accepted sampling cadence.
+It tests the longest eligible late interval first and requires two
+contiguous blocks with persistent lift and at least two participating
+probe signals. It removes a linear trend and the mean, applies a Hann
+window, and estimates the dominant peak from the real Fourier spectrum with
+three-bin log-power interpolation. Tests require four cycles per block,
+a sufficiently isolated peak, and agreement in frequency and amplitude
+across blocks. Reports retain candidate intervals and the supported phase
+relative to lift. The Strouhal number uses the prescribed mean inlet speed
+and physical diameter. A single-run periodic signal is assessed separately
+against grid, timestep, startup and outlet comparisons.

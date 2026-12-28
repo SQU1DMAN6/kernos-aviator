@@ -1,8 +1,11 @@
 #include "aviator/configuration.hpp"
+#include <algorithm>
 #include <array>
 
 #include <charconv>
 #include <cmath>
+#include <filesystem>
+#include <set>
 #include <string_view>
 
 namespace aviator
@@ -24,6 +27,12 @@ Configuration parse_configuration (
     bool speed_range_set = false,
          pressure_range_set = false;
     bool preconditioner_set = false;
+    struct ProbeModifier
+    {
+        std::string id, label;
+        bool disable;
+    };
+    std::vector<ProbeModifier> probe_modifiers;
     for (int i = 1; i < argc; ++i)
     {
         const std::string_view flag = argv[i];
@@ -114,6 +123,14 @@ Configuration parse_configuration (
             number(config.pressure_range);
             pressure_range_set = true;
         }
+        else if (flag == "--vorticity-range")
+        {
+            number(config.vorticity_range);
+            if (config.vorticity_range <= 0)
+                throw ConfigurationError(
+                    "Vorticity range must be positive"
+                );
+        }
         else if (flag == "--vector-interval")
             number(config.vector_interval);
         else if (flag == "--pressure-iterations")
@@ -132,6 +149,46 @@ Configuration parse_configuration (
                     "Unknown pressure preconditioner"
                 );
             preconditioner_set = true;
+        }
+        else if (flag == "--force-history")
+            config.force_history = argument();
+        else if (flag == "--probe-history")
+            config.probe_history = argument();
+        else if (flag == "--energy-history")
+            config.energy_history = argument();
+        else if (flag == "--history-every")
+            number(config.history_every);
+        else if (flag == "--snapshot-diagnostics")
+            config.snapshot_diagnostics = true;
+        else if (flag == "--channel-start")
+        {
+            const auto start = argument();
+            if (start != "profile" && start != "rest")
+                throw ConfigurationError(
+                    "Unknown channel startup"
+                );
+            config.boundary.channel_rest = start == "rest";
+        }
+        else if (flag == "--probe" ||
+                 flag == "--wake-probe")
+        {
+            ProbeConfiguration probe;
+            probe.id = argument();
+            probe.cylinder_relative =
+                flag == "--wake-probe";
+            vector(probe.position);
+            config.probes.push_back(std::move(probe));
+        }
+        else if (flag == "--probe-label" ||
+                 flag == "--disable-probe")
+        {
+            ProbeModifier modifier{std::string(argument()),
+                                   {},
+                                   flag ==
+                                       "--disable-probe"};
+            if (!modifier.disable)
+                modifier.label = argument();
+            probe_modifiers.push_back(std::move(modifier));
         }
         else if (flag == "--diagnostics")
             config.diagnostics = argument();
@@ -204,12 +261,13 @@ Configuration parse_configuration (
             const auto name = argument();
             int view = 0;
             for (; view <=
-                   static_cast<int>(View::total_force);
+                   static_cast<int>(View::force_history);
                  ++view)
                 if (name ==
                     view_name(static_cast<View>(view)))
                     break;
-            if (view > static_cast<int>(View::total_force))
+            if (view >
+                static_cast<int>(View::force_history))
                 throw ConfigurationError(
                     "Unknown visualisation"
                 );
@@ -252,6 +310,21 @@ Configuration parse_configuration (
                 "Inlet and outlet pressure require a "
                 "channel scenario"
             );
+        for (const auto &modifier : probe_modifiers)
+        {
+            const auto probe =
+                std::ranges::find(config.probes,
+                                  modifier.id,
+                                  &ProbeConfiguration::id);
+            if (probe == config.probes.end())
+                throw ConfigurationError(
+                    "Unknown probe ID " + modifier.id
+                );
+            if (modifier.disable)
+                probe->enabled = false;
+            else
+                probe->label = modifier.label;
+        }
         validate(config);
     }
     return config;
@@ -262,6 +335,80 @@ void validate (
 )
 {
     const auto &boundary = config.boundary;
+    if (!config.force_history.empty() ||
+        !config.probe_history.empty() ||
+        !config.energy_history.empty())
+    {
+        std::set<std::filesystem::path> paths;
+        for (const auto *path : {&config.diagnostics,
+                                 &config.snapshot,
+                                 &config.frame,
+                                 &config.surface_csv})
+            if (!path->empty())
+                paths.insert(
+                    std::filesystem::weakly_canonical(
+                        std::filesystem::absolute(*path)
+                    )
+                );
+        for (const auto *path : {&config.force_history,
+                                 &config.probe_history,
+                                 &config.energy_history})
+            if (!path->empty())
+                for (const auto &file :
+                     {*path, *path + ".meta.json"})
+                    if (!paths
+                             .insert(
+                                 std::filesystem::
+                                     weakly_canonical(
+                                         std::filesystem::
+                                             absolute(file)
+                                     )
+                             )
+                             .second)
+                        throw ConfigurationError(
+                            "History output path conflicts "
+                            "with another output"
+                        );
+    }
+    if (config.history_every == 0)
+        throw ConfigurationError(
+            "History interval must be positive"
+        );
+    if (boundary.channel_rest && !boundary.channel)
+        throw ConfigurationError(
+            "Rest startup requires a channel"
+        );
+    for (auto probe = config.probes.begin();
+         probe != config.probes.end();
+         ++probe)
+    {
+        if (probe->id.empty() || probe->id.size() > 40 ||
+            probe->id.find_first_not_of(
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP"
+                "QRSTUVWXYZ0123456789_-"
+            ) != std::string::npos ||
+            std::find_if(config.probes.begin(),
+                         probe,
+                         [&] (const auto &other)
+                         {
+                             return other.id == probe->id;
+                         }) != probe)
+            throw ConfigurationError(
+                "Invalid or duplicate probe ID " + probe->id
+            );
+        const auto p = probe->position;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+            (probe->cylinder_relative &&
+             (!boundary.channel || !config.cylinder ||
+              p.x <= .5 ||
+              !std::isfinite(config.centre.x +
+                             2 * config.radius * p.x) ||
+              !std::isfinite(config.centre.y +
+                             2 * config.radius * p.y))))
+            throw ConfigurationError(
+                "Invalid probe position for " + probe->id
+            );
+    }
     if (config.geometry == GeometryModel::cut_cell &&
         (!boundary.channel || !config.cylinder))
         throw ConfigurationError(
@@ -380,13 +527,15 @@ const char *view_name (
                                "surface-normals",
                                "pressure-traction",
                                "viscous-traction",
-                               "total-force"};
+                               "total-force",
+                               "vorticity",
+                               "force-history"};
     return names[static_cast<std::size_t>(view)];
 }
 
 const char *usage ()
 {
-    return "Kernos Aviator 0.0.3\n"
+    return "Kernos Aviator 0.0.4\n"
            "  --scenario "
            "cylinder|empty|channel|open-cylinder   --grid "
            "NX NY     "
@@ -411,11 +560,16 @@ const char *usage ()
            "normals\n"
            "                  "
            "pressure-traction|viscous-traction|total-"
-           "force\n"
+           "force|vorticity|force-history\n"
+           "  --vorticity-range PER_SECOND\n"
            "  --speed-range M_S           --pressure-range "
            "PA    --vector-interval CELLS\n"
            "  --diagnostics JSONL         --snapshot JSON  "
            "      --frame PPM\n"
-           "  --surface-csv CSV\n";
+           "  --surface-csv CSV\n"
+           "  --probe ID X Y               --wake-probe ID "
+           "X_PER_D Y_PER_D\n"
+           "  --probe-label ID LABEL      --disable-probe "
+           "ID\n";
 }
 } // namespace aviator

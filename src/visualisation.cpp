@@ -1,6 +1,7 @@
 #include "aviator/visualisation.hpp"
 
 #include "aviator/font.hpp"
+#include "aviator/measurements.hpp"
 #include "aviator/surface.hpp"
 
 #include <algorithm>
@@ -160,7 +161,9 @@ void draw_field (
     const Viewport &viewport,
     const Solver &solver,
     const Configuration &config,
-    View view
+    View view,
+    std::span<const double> curl,
+    double curl_scale
 )
 {
     const auto &grid = solver.grid();
@@ -185,7 +188,17 @@ void draw_field (
             Colour colour = solid;
             if (grid.occupancy().fluid(i, j))
             {
-                if (view == View::pressure)
+                if (view == View::vorticity)
+                {
+                    const double value =
+                        curl[layout.cell(i, j)];
+                    colour =
+                        std::isfinite(value)
+                            ? pressure_colour(value /
+                                              curl_scale)
+                            : Colour{99, 106, 112};
+                }
+                else if (view == View::pressure)
                     colour = pressure_colour(
                         solver
                             .pressure()[layout.cell(i, j)] /
@@ -538,6 +551,246 @@ void draw_surface (
     line("9 Viscous tr.  0 Total tr.");
 }
 
+void draw_force_history (
+    Framebuffer &frame,
+    Rect plot,
+    Rect details,
+    bool hud,
+    const Measurements &measurements
+)
+{
+    const auto &points = measurements.forces();
+    text(frame,
+         plot.x + 12,
+         plot.y + 12,
+         "Surface-force history (N/m)",
+         accent);
+    if (points.size() < 2 || plot.width < 190 ||
+        plot.height < 152)
+    {
+        text(frame,
+             plot.x + 12,
+             plot.y + 34,
+             "Waiting for accepted force samples",
+             muted);
+        return;
+    }
+    const auto first = points.front().time,
+               last = points.back().time;
+    const std::array colours{contact, exited, accent};
+    char label[64];
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        const auto component = [axis] (Vec2 v)
+        { return axis == 0 ? v.x : v.y; };
+        double scale = 0;
+        for (const auto &p : points)
+            scale =
+                std::max({scale,
+                          std::abs(component(p.pressure)),
+                          std::abs(component(p.viscous)),
+                          std::abs(component(p.total))});
+        const double range = scale > 0 ? scale : 1;
+        const int h = (plot.height - 48) / 2 - 12;
+        const int y = plot.y + 47 + axis * (h + 12);
+        const int left = plot.x + 88,
+                  right = plot.x + plot.width - 14;
+        const int mid = y + h / 2;
+        frame.horizontal(left, right, mid, border);
+        std::snprintf(label,
+                      sizeof(label),
+                      "%s",
+                      axis == 0 ? "Drag +x" : "Lift +y");
+        text(frame, plot.x + 12, y, label, paper);
+        std::snprintf(label, sizeof(label), "+%.3g", range);
+        text(frame, plot.x + 12, y + 20, label, muted);
+        std::snprintf(label, sizeof(label), "-%.3g", range);
+        text(frame, plot.x + 12, y + h - 16, label, muted);
+        const auto location =
+            [&] (const ForceSample &p, Vec2 f)
+        {
+            return std::array{
+                left + static_cast<int>(std::lround(
+                           (right - left) *
+                           (p.time - first) / (last - first)
+                       )),
+                mid - static_cast<int>(std::lround(
+                          .46 * h * component(f) / range
+                      ))};
+        };
+        for (std::size_t i = 1; i < points.size(); ++i)
+        {
+            const auto &a = points[i - 1], &b = points[i];
+            const std::array start{
+                a.pressure, a.viscous, a.total},
+                end{b.pressure, b.viscous, b.total};
+            for (std::size_t curve = 0;
+                 curve < colours.size();
+                 ++curve)
+            {
+                const auto [x0, y0] =
+                    location(a, start[curve]);
+                const auto [x1, y1] =
+                    location(b, end[curve]);
+                frame.line(x0, y0, x1, y1, colours[curve]);
+            }
+        }
+    }
+    if (!hud)
+        return;
+    frame.rectangle(details, panel, true);
+    frame.rectangle(details, border, false);
+    text(frame,
+         details.x + 12,
+         details.y + 12,
+         "Pressure force",
+         colours[0]);
+    text(frame,
+         details.x + 12,
+         details.y + 34,
+         "Viscous force",
+         colours[1]);
+    text(frame,
+         details.x + 12,
+         details.y + 56,
+         "Total force",
+         colours[2]);
+    std::snprintf(
+        label, sizeof(label), "%.3g to %.3g s", first, last
+    );
+    text(
+        frame, details.x + 12, details.y + 89, label, muted
+    );
+}
+
+void draw_probes (
+    Framebuffer &frame,
+    const Viewport &viewport,
+    Rect details,
+    bool hud,
+    const Probes &probes,
+    Vec2 domain,
+    View view,
+    double scale,
+    std::size_t saturated,
+    bool fixed_scale
+)
+{
+    int y = details.y + 44;
+    if (hud)
+    {
+        frame.rectangle(details, panel, true);
+        frame.rectangle(details, border, false);
+        text(frame,
+             details.x + 12,
+             details.y + 12,
+             "World-space probes",
+             accent);
+    }
+    if (hud && view == View::vorticity)
+    {
+        char line[64];
+        std::snprintf(
+            line, sizeof(line), "Curl +/- %.3g 1/s", scale
+        );
+        text(frame, details.x + 12, y, line, paper);
+        const int x = details.x + 12,
+                  span = details.width - 24;
+        for (int k = 0; k < span; ++k)
+            frame.vertical(
+                y + 20,
+                y + 27,
+                x + k,
+                pressure_colour(2.0 * k / (span - 1) - 1)
+            );
+        text(
+            frame, x, y + 32, "Blue -   0   + amber", muted
+        );
+        text(frame, x, y + 50, "Grey: unavailable", muted);
+        if (fixed_scale)
+        {
+            std::snprintf(line,
+                          sizeof(line),
+                          "%zu cells beyond scale",
+                          saturated);
+            text(frame, x, y + 68, line, muted);
+            y += 18;
+        }
+        y += 76;
+    }
+    for (std::size_t i = 0; i < probes.locations().size();
+         ++i)
+    {
+        const auto &p = probes.locations()[i];
+        const auto &s = probes.samples()[i];
+        const Colour colour = s.status == ProbeStatus::valid
+                                  ? accent
+                                  : contact;
+        if (s.status != ProbeStatus::disabled &&
+            p.position.x >= 0 && p.position.x <= domain.x &&
+            p.position.y >= 0 && p.position.y <= domain.y)
+        {
+            const auto point =
+                viewport.to_screen(p.position);
+            const int x = std::lround(point.x),
+                      screen_y = std::lround(point.y);
+            frame.circle(x, screen_y, 5, colour, false);
+            frame.horizontal(
+                x - 3, x + 3, screen_y, colour
+            );
+            frame.vertical(
+                screen_y - 3, screen_y + 3, x, colour
+            );
+            text(frame,
+                 x + 8,
+                 screen_y - 18,
+                 std::string_view(p.id).substr(0, 16),
+                 paper);
+        }
+        if (!hud || y + 78 > details.y + details.height)
+            continue;
+        const int x = details.x + 12;
+        const auto label =
+            std::string_view(p.label.empty() ? p.id
+                                             : p.label);
+        text(frame,
+             x,
+             y,
+             label.substr(0, (details.width - 24) / 8),
+             colour);
+        char row[64];
+        if (s.status == ProbeStatus::valid)
+        {
+            std::snprintf(row,
+                          sizeof(row),
+                          "u %.3g  v %.3g m/s",
+                          s.u,
+                          s.v);
+            text(frame, x, y + 18, row, paper);
+            std::snprintf(
+                row, sizeof(row), "Speed %.3g m/s", s.speed
+            );
+            text(frame, x, y + 36, row, paper);
+            std::snprintf(
+                row, sizeof(row), "p %.3g Pa", s.pressure
+            );
+            text(frame, x, y + 54, row, paper);
+            std::snprintf(row,
+                          sizeof(row),
+                          "Curl %.3g 1/s",
+                          s.vorticity);
+            text(frame, x, y + 72, row, paper);
+        }
+        else
+            text(frame,
+                 x,
+                 y + 18,
+                 probe_status_name(s.status),
+                 muted);
+        y += 98;
+    }
+}
+
 void diagnostics (
     Framebuffer &frame,
     const Solver &solver,
@@ -545,7 +798,9 @@ void diagnostics (
     Rect bounds,
     View view,
     FrameStatus status,
-    int vector_pixels
+    int vector_pixels,
+    double curl_scale,
+    std::size_t saturated
 )
 {
     frame.rectangle(bounds, panel, true);
@@ -576,8 +831,14 @@ void diagnostics (
         y += 11;
     };
 
-    line(view == View::pressure ? "Relative pressure (Pa)"
-                                : "Air speed (m/s)",
+    const bool signed_field =
+        view == View::vorticity || view == View::pressure;
+    const double range = view == View::vorticity
+                             ? curl_scale
+                             : config.pressure_range;
+    line(view == View::vorticity  ? "Vorticity (1/s)"
+         : view == View::pressure ? "Relative pressure (Pa)"
+                                  : "Air speed (m/s)",
          accent);
     if (y + 10 <= bottom)
         for (int i = 0; i < span; ++i)
@@ -587,24 +848,56 @@ void diagnostics (
             frame.vertical(y,
                            y + 9,
                            left + i,
-                           view == View::pressure
+                           signed_field
                                ? pressure_colour(2 * t - 1)
                                : speed_colour(t));
         }
     y += 14;
-    if (view == View::pressure)
-        std::snprintf(value,
-                      sizeof(value),
-                      "%-.3g     0     %+.3g",
-                      -config.pressure_range,
-                      config.pressure_range);
+    if (signed_field)
+    {
+        if (y + 16 <= bottom)
+        {
+            std::snprintf(
+                value, sizeof(value), "%-.3g", -range
+            );
+            text(frame, left, y, value, paper);
+            text(frame, left + span / 2 - 4, y, "0", paper);
+            std::snprintf(
+                value, sizeof(value), "%+.3g", range
+            );
+            text(frame,
+                 left + span -
+                     8 * static_cast<int>(
+                             std::string_view(value).size()
+                         ),
+                 y,
+                 value,
+                 paper);
+        }
+        y += 20;
+    }
     else
+    {
         std::snprintf(value,
                       sizeof(value),
                       "0  to  %.3g m/s",
                       config.speed_range);
-    line(value);
+        line(value);
+    }
 
+    if (view == View::vorticity)
+    {
+        line("Positive: anticlockwise");
+        line("Grey: unsupported stencil", muted);
+        if (config.vorticity_range > 0)
+        {
+            std::snprintf(value,
+                          sizeof(value),
+                          "%zu cells beyond scale",
+                          saturated);
+            line(value);
+        }
+    }
     if (view == View::vectors)
     {
         line("Velocity vectors", accent);
@@ -763,7 +1056,9 @@ void Visualisation::draw (
     Framebuffer &frame,
     const Solver &solver,
     View view,
-    FrameStatus status
+    FrameStatus status,
+    const Measurements &measurements,
+    bool show_probes
 ) const
 {
     const auto [width, height] = frame.extent();
@@ -785,14 +1080,43 @@ void Visualisation::draw (
                        panel_width,
                        plot_height};
     const bool surface_view =
-        view >= View::surface_pressure;
-    if (surface_view)
+        view >= View::surface_pressure &&
+        view <= View::total_force;
+    double curl_scale = config_.vorticity_range;
+    double curl_peak = 0;
+    std::size_t saturated = 0;
+    std::span<const double> curl;
+    if (view == View::vorticity)
+    {
+        curl = measurements.vorticity();
+        for (const auto value : curl)
+            if (std::isfinite(value))
+            {
+                curl_peak =
+                    std::max(curl_peak, std::abs(value));
+                saturated += curl_scale > 0 &&
+                             std::abs(value) > curl_scale;
+            }
+        if (curl_scale == 0)
+            curl_scale = curl_peak > 0 ? curl_peak : 1;
+    }
+    if (view == View::force_history)
+        draw_force_history(
+            frame, plot, details, hud, measurements
+        );
+    else if (surface_view)
         draw_surface(
             frame, plot, details, hud, solver, config_, view
         );
     else
     {
-        draw_field(frame, viewport, solver, config_, view);
+        draw_field(frame,
+                   viewport,
+                   solver,
+                   config_,
+                   view,
+                   curl,
+                   curl_scale);
         if (config_.cylinder &&
             solver.grid().cut_geometry())
         {
@@ -821,6 +1145,17 @@ void Visualisation::draw (
                          false);
         }
         frame.rectangle(viewport.pixels(), border, false);
+        if (show_probes && measurements.probes())
+            draw_probes(frame,
+                        viewport,
+                        details,
+                        hud,
+                        *measurements.probes(),
+                        config_.domain,
+                        view,
+                        curl_scale,
+                        saturated,
+                        config_.vorticity_range > 0);
     }
     if (!hud)
         return;
@@ -834,7 +1169,9 @@ void Visualisation::draw (
     text(frame,
          margin + 244,
          19,
-         config_.boundary.channel
+         solver.grid().cut_geometry()
+             ? "Experimental cut-cell channel"
+         : config_.boundary.channel
              ? (config_.cylinder ? "Sustained cylinder flow"
                                  : "Unobstructed channel")
              : (config_.cylinder ? "Enclosed cylinder flow"
@@ -873,12 +1210,12 @@ void Visualisation::draw (
              surface_view ? accent : muted);
     if (width > x + 340)
         text(frame,
-             width - 184,
+             width - 216,
              55,
-             "Space pause  Esc exit",
+             "V Curl  P Probes  F Force",
              muted);
 
-    if (surface_view)
+    if (surface_view || view == View::force_history)
         return;
     if (config_.boundary.channel)
     {
@@ -915,6 +1252,8 @@ void Visualisation::draw (
                  muted);
         }
     }
+    if (show_probes && measurements.probes())
+        return;
     const int arrow_pixels = static_cast<int>(std::lround(
         arrow_length(solver.grid(), viewport, config_) *
         viewport.scale()
@@ -926,7 +1265,9 @@ void Visualisation::draw (
         details,
         view,
         status,
-        std::clamp(arrow_pixels, 1, panel_width - 26)
+        std::clamp(arrow_pixels, 1, panel_width - 26),
+        curl_scale,
+        saturated
     );
 }
 } // namespace aviator

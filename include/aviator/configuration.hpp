@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace aviator
 {
@@ -35,7 +36,9 @@ enum class View
     surface_normals,
     pressure_traction,
     viscous_traction,
-    total_force
+    total_force,
+    vorticity,
+    force_history
 };
 
 enum class Preconditioner
@@ -50,7 +53,7 @@ enum class GeometryModel
     cut_cell
 };
 
-inline constexpr std::string_view version = "0.0.3";
+inline constexpr std::string_view version = "0.0.4";
 
 enum class Inlet
 {
@@ -66,6 +69,15 @@ struct Boundary
     Inlet inlet = Inlet::parabolic;
     double inlet_mean = 0.4;
     double outlet_pressure{};
+    bool channel_rest{};
+};
+
+struct ProbeConfiguration
+{
+    std::string id, label;
+    Vec2 position;
+    bool enabled = true;
+    bool cylinder_relative{};
 };
 
 struct Configuration
@@ -83,6 +95,7 @@ struct Configuration
     View view = View::velocity;
     double speed_range = 0.6;
     double pressure_range = 0.1;
+    double vorticity_range{};
     int vector_interval = 5;
     int pressure_iterations = 0;
     Preconditioner preconditioner = Preconditioner::jacobi;
@@ -93,10 +106,15 @@ struct Configuration
     bool help = false;
     bool bounded = false;
     std::size_t steps = 100;
+    std::vector<ProbeConfiguration> probes;
     std::string diagnostics;
     std::string snapshot;
     std::string surface_csv;
     std::string frame;
+    std::string force_history, probe_history,
+        energy_history;
+    std::size_t history_every = 1;
+    bool snapshot_diagnostics{};
 };
 
 struct ConfigurationError : std::runtime_error
