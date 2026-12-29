@@ -1,4 +1,4 @@
-"""Run the matched 0.0.4 wake fixtures with complete command receipts."""
+"""Run the matched 0.0.5 wake fixtures with complete command receipts."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -10,24 +10,20 @@ import subprocess
 
 
 CASES = {
-    "control": ("cell-centre", 320, 80, 8, ".005", 20, ".008", "profile"),
-    "cell-coarse": ("cell-centre", 160, 40, 8, ".005", 80, ".0016", "profile"),
-    "cell-medium": ("cell-centre", 320, 80, 8, ".005", 80, ".0016", "profile"),
-    "cell-fine": ("cell-centre", 640, 160, 8, ".005", 80, ".0016", "profile"),
-    "cell-half-step": ("cell-centre", 320, 80, 8, ".0025", 80, ".0016", "profile"),
-    "cell-long-outlet": ("cell-centre", 400, 80, 10, ".005", 80, ".0016", "profile"),
-    "cell-rest": ("cell-centre", 320, 80, 8, ".005", 80, ".0016", "rest"),
-    "cut-coarse": ("cut-cell", 160, 40, 8, ".005", 80, ".0016", "profile"),
-    "cut-medium": ("cut-cell", 320, 80, 8, ".005", 80, ".0016", "profile"),
-    "cut-long-outlet": ("cut-cell", 200, 40, 10, ".005", 80, ".0016", "profile"),
+    "control": ("cut-cell", 320, 80, 8, ".005", 20, ".008", "profile"),
+    "coarse": ("cut-cell", 160, 40, 8, ".005", 60, ".0016", "profile"),
+    "medium": ("cut-cell", 320, 80, 8, ".005", 60, ".0016", "profile"),
+    "fine": ("cut-cell", 480, 120, 8, ".005", 60, ".0016", "profile"),
+    "half-step": ("cut-cell", 320, 80, 8, ".0025", 60, ".0016", "profile"),
+    "long-outlet": ("cut-cell", 400, 80, 10, ".005", 60, ".0016", "profile"),
 }
 
 
 def run_case(app, digest, folder, case):
-    model, nx, ny, length, dt, duration, viscosity, start = CASES[case]
+    _, nx, ny, length, dt, duration, viscosity, start = CASES[case]
     out = folder / case
     out.mkdir(parents=True, exist_ok=True)
-    command = [str(app), "--headless", "--scenario", "open-cylinder", "--geometry", model,
+    command = [str(app), "--headless", "--scenario", "open-cylinder",
                "--grid", str(nx), str(ny), "--domain", str(length), "2",
                "--cylinder", "2", ".9", ".2", "--density", "1",
                "--inlet", "parabolic", ".4", "--channel-start", start,

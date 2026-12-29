@@ -6,31 +6,9 @@ EnergyBudget::EnergyBudget (
     const Grid &grid, const Configuration &config
 )
     : grid_(grid), density_(config.density),
-      viscosity_(config.viscosity), dt_(config.dt)
+      viscosity_(config.viscosity),
+      body_force_(config.body_force)
 {
-    if (grid_.cut_geometry())
-        return;
-    const auto [nx, ny] = grid.layout().extent();
-    const auto [dx, dy] = grid.layout().spacing();
-    for (const auto axis : {horizontal, vertical})
-        volume_[axis].resize(grid.faces(axis).roles.size());
-    // Each component covers the cell through its two
-    // distinct half-cells. A periodic seam accumulates both
-    // halves into its canonical face.
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i)
-            if (grid.fluid(i, j))
-                for (const auto axis :
-                     {horizontal, vertical})
-                {
-                    const auto &f = grid.faces(axis);
-                    volume_[axis][f.index(i, j)] +=
-                        .5 * dx * dy;
-                    volume_[axis][f.index(
-                        i + (axis == horizontal),
-                        j + (axis == vertical)
-                    )] += .5 * dx * dy;
-                }
 }
 
 EnergySample EnergyBudget::measure (
@@ -40,7 +18,7 @@ EnergySample EnergyBudget::measure (
 ) const
 {
     EnergySample result;
-    const auto *cut = grid_.cut_geometry();
+    const auto &geometry = grid_.geometry();
     const auto &layout = grid_.layout();
     const auto [nx, ny] = layout.extent();
     const auto [dx, dy] = layout.spacing();
@@ -52,11 +30,17 @@ EnergySample EnergyBudget::measure (
     for (const auto axis : {horizontal, vertical})
     {
         const auto &volume =
-            cut ? cut->dual(axis).group_volume
-                : volume_[axis];
+            geometry.dual(axis).group_volume;
+        const double acceleration = axis == horizontal
+                                        ? body_force_.x
+                                        : body_force_.y;
         for (std::size_t k = 0; k < volume.size(); ++k)
+        {
             square += static_cast<long double>(volume[k]) *
                       velocity[axis][k] * velocity[axis][k];
+            result.body += density_ * volume[k] *
+                           acceleration * velocity[axis][k];
+        }
     }
     result.stored =
         static_cast<double>(.5 * density_ * square);
@@ -68,18 +52,24 @@ EnergySample EnergyBudget::measure (
             if (!grid_.fluid(i, j))
                 continue;
             const auto cell = layout.cell(i, j);
-            const double area =
-                cut ? cut->volume()[cell] : dx * dy;
+            const double area = geometry.volume()[cell];
             fluid_area += area;
             const double shear = field.cross_strain()[cell];
             if (!std::isfinite(shear))
                 continue;
-            const double dudx = (ux[u.index(i + 1, j)] -
-                                 ux[u.index(i, j)]) /
-                                dx;
-            const double dvdy = (vy[v.index(i, j + 1)] -
-                                 vy[v.index(i, j)]) /
-                                dy;
+            const bool wall =
+                field.support()[cell] ==
+                GradientSupport::wall_reconstructed;
+            const double dudx =
+                wall ? field.wall_normal_strain()[cell].x
+                     : (ux[u.index(i + 1, j)] -
+                        ux[u.index(i, j)]) /
+                           dx;
+            const double dvdy =
+                wall ? field.wall_normal_strain()[cell].y
+                     : (vy[v.index(i, j + 1)] -
+                        vy[v.index(i, j)]) /
+                           dy;
             result.dissipation +=
                 viscosity_ * area *
                 (2 * (dudx * dudx + dvdy * dvdy) +
@@ -91,6 +81,20 @@ EnergySample EnergyBudget::measure (
     if (!grid_.boundary().channel)
     {
         result.prescribed = 0;
+        const double top = grid_.boundary().top_wall_speed;
+        if (top != 0)
+            for (int i = 0; i < u.extent.width; ++i)
+            {
+                const double width =
+                    (!u.periodic_x &&
+                     (i == 0 || i == u.extent.width - 1))
+                        ? dx / 2
+                        : dx;
+                result.prescribed +=
+                    viscosity_ * width *
+                    (top - ux[u.index(i, ny - 1)]) * top /
+                    (dy / 2);
+            }
         result.backflow_power = 0;
         return result;
     }
@@ -98,10 +102,7 @@ EnergySample EnergyBudget::measure (
     for (int j = 0; j < ny; ++j)
     {
         const auto aperture = [&] (std::size_t f)
-        {
-            return cut ? cut->faces(horizontal)[f].length
-                       : dy;
-        };
+        { return geometry.faces(horizontal)[f].length; };
         if (u.role(0, j) == FaceRole::inlet)
         {
             const auto f = u.index(0, j);
@@ -129,7 +130,7 @@ EnergySample EnergyBudget::measure (
             // The relative outlet pressure is zero.
         }
     }
-    if (cut || result.backflow == 0)
+    if (result.backflow == 0)
         result.backflow_power = 0;
     return result;
 }
@@ -143,13 +144,18 @@ void EnergyBudget::accepted (
                            field);
     if (previous_)
     {
+        const double dt = solver.last_timestep();
         const auto resolved = [] (const EnergySample &s)
         {
             return s.inlet - s.outlet + s.pressure +
-                   s.stationary_wall - s.dissipation;
+                   s.stationary_wall + s.body +
+                   (std::isfinite(s.prescribed)
+                        ? s.prescribed
+                        : 0) -
+                   s.dissipation;
         };
         current.rate =
-            (current.stored - previous_->stored) / dt_;
+            (current.stored - previous_->stored) / dt;
         current.resolved_residual =
             current.rate -
             .5 * (resolved(current) + resolved(*previous_));
@@ -158,26 +164,23 @@ void EnergyBudget::accepted (
         {
             const auto &w = *current.work;
             current.work_defect =
-                current.rate - (w.advection + w.viscosity +
-                                w.constraint + w.pressure);
+                current.rate -
+                (w.advection + w.viscosity + w.constraint +
+                 w.pressure + w.body);
             current.work_bound =
                 w.row_bound +
                 2048 *
                     std::numeric_limits<double>::epsilon() *
                     ((current.stored + previous_->stored) /
-                         dt_ +
+                         dt +
                      std::abs(w.advection) +
                      std::abs(w.viscosity) +
                      std::abs(w.constraint) +
+                     std::abs(w.body) +
                      std::abs(w.pressure));
         }
     }
     previous_ = current;
 }
 
-std::size_t EnergyBudget::memory_bytes () const
-{
-    return (volume_[0].capacity() + volume_[1].capacity()) *
-           sizeof(double);
-}
 } // namespace aviator

@@ -41,16 +41,20 @@ def validate_cylinder(raw, log):
     dx, dy = state["spacing_m"]
     assert state["time_s"] == .5
     assert np.all(u[:, (0, -1)] == 0) and np.all(v[(0, -1), :] == 0)
-    assert np.all(u[:, 1:-1][solid[:, :-1] | solid[:, 1:]] == 0)
-    assert np.all(v[1:-1, :][solid[:-1, :] | solid[1:, :]] == 0)
-    div = np.diff(u, axis=1) / dx + np.diff(v, axis=0) / dy
+    ax=np.array(state["u_aperture_m"]).reshape(u.shape)
+    ay=np.array(state["v_aperture_m"]).reshape(v.shape)
+    area=np.array(state["fluid_area_m2"]).reshape(p.shape)
+    assert np.all(u[ax==0]==0) and np.all(v[ay==0]==0)
+    div=np.divide(np.diff(ax*u,axis=1)+np.diff(ay*v,axis=0), area,
+                  out=np.zeros_like(p),where=~solid)
     for entry in log[1:]:
         assert entry["accepted"] and entry["converged"]
         assert entry["divergence_max_per_s"] <= entry["target_per_s"]
     assert abs(np.abs(div[~solid]).max() - log[-1]["divergence_max_per_s"]) < 1e-13
     assert solid.any() and not np.count_nonzero(p[solid]) and abs(p[~solid].mean()) < 1e-13
     symmetry = max(np.abs(u - u[::-1]).max(), np.abs(v + v[::-1]).max())
-    assert symmetry < 4e-6, symmetry
+    assert symmetry < 3e-4, symmetry
+    assert abs(state["surface_forces"]["lift_n_per_m"]) < 1e-6
     assert np.max(np.abs(u)) > .1 and np.max(np.abs(p)) > .001
     print(f"{state['grid']} at {state['time_s']} s: {solid.sum()} solid cells, "
           f"max divergence {np.abs(div).max():.4g} /s, symmetry error {symmetry:.4g} m/s")

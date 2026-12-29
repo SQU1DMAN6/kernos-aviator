@@ -47,13 +47,7 @@ enum class Preconditioner
     multigrid
 };
 
-enum class GeometryModel
-{
-    cell_centre,
-    cut_cell
-};
-
-inline constexpr std::string_view version = "0.0.4";
+inline constexpr std::string_view version = "0.0.5";
 
 enum class Inlet
 {
@@ -70,6 +64,7 @@ struct Boundary
     double inlet_mean = 0.4;
     double outlet_pressure{};
     bool channel_rest{};
+    double top_wall_speed{};
 };
 
 struct ProbeConfiguration
@@ -87,9 +82,13 @@ struct Configuration
     double density = 1.0;
     double viscosity = 0.02;
     Vec2 initial_velocity{0.4, 0.0};
+    Vec2 body_force{};
     Vec2 centre{1.25, 1.125};
     double radius = 0.25;
     double dt = 0.02;
+    double minimum_dt{};
+    double adaptive_cfl = .75;
+    bool adaptive{};
     Extent window{1280, 720};
     Extent framebuffer{1280, 720};
     View view = View::velocity;
@@ -100,7 +99,6 @@ struct Configuration
     int pressure_iterations = 0;
     Preconditioner preconditioner = Preconditioner::jacobi;
     Boundary boundary;
-    GeometryModel geometry = GeometryModel::cell_centre;
     bool cylinder = true;
     bool headless = false;
     bool help = false;

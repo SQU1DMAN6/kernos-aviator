@@ -8,7 +8,7 @@ cell spacings.
 
 | Field | Size | World location at index `i,j` |
 | --- | --- | --- |
-| Pressure and occupancy | `nx × ny` | `((i + ½) dx, (j + ½) dy)` |
+| Pressure and fluid area | `nx × ny` | `((i + ½) dx, (j + ½) dy)` |
 | Horizontal velocity `u` | `(nx + 1) × ny` | `(i dx, (j + ½) dy)` |
 | Vertical velocity `v` | `nx × (ny + 1)` | `((i + ½) dx, j dy)` |
 
@@ -22,6 +22,6 @@ Framebuffer coordinates use the upper-left origin with y increasing down.
 Integer pixel indices address the storage. Coverage tests use pixel centres
 at half-integer coordinates. The viewport centres the domain in a supplied
 rectangle using a uniform scale. Its world origin maps to the lower-left of
-the fitted area. The renderer draws the fluid and solid occupancy and traces
+the fitted area. The renderer draws the fluid field and analytic solid outline and traces
 the analytic circle outline over that field. The presenter independently
 fits the finished framebuffer into the Linux window surface.

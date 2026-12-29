@@ -102,33 +102,7 @@ Trace trace_flow (
     const Grid &grid, Vec2 from, Vec2 to
 )
 {
-    if (const auto *cut = grid.cut_geometry())
-    {
-        const auto &circle = cut->cylinder();
-        const Vec2 start{from.x - circle.centre().x,
-                         from.y - circle.centre().y};
-        const Vec2 delta{to.x - from.x, to.y - from.y};
-        const double a =
-            delta.x * delta.x + delta.y * delta.y;
-        const double b =
-            start.x * delta.x + start.y * delta.y;
-        const double c = start.x * start.x +
-                         start.y * start.y -
-                         circle.radius() * circle.radius();
-        if (c <= 0)
-            return {from, TraceEnd::solid};
-        const double determinant = b * b - a * c;
-        if (a > 0 && b < 0 && determinant >= 0)
-        {
-            const double hit =
-                c / (-b + std::sqrt(determinant));
-            if (hit <= 1)
-                return {{from.x + hit * delta.x,
-                         from.y + hit * delta.y},
-                        TraceEnd::solid};
-        }
-    }
-    return trace_segment(grid.occupancy(), from, to);
+    return grid.geometry().trace(from, to);
 }
 
 void arrow (
@@ -163,6 +137,7 @@ void draw_field (
     const Configuration &config,
     View view,
     std::span<const double> curl,
+    std::span<const GradientSupport> support,
     double curl_scale
 )
 {
@@ -186,7 +161,7 @@ void draw_field (
             if (right == x || bottom == y)
                 continue;
             Colour colour = solid;
-            if (grid.occupancy().fluid(i, j))
+            if (grid.fluid(i, j))
             {
                 if (view == View::vorticity)
                 {
@@ -197,6 +172,10 @@ void draw_field (
                             ? pressure_colour(value /
                                               curl_scale)
                             : Colour{99, 106, 112};
+                    if (support[layout.cell(i, j)] ==
+                        GradientSupport::wall_reconstructed)
+                        colour =
+                            between(colour, contact, .35);
                 }
                 else if (view == View::pressure)
                     colour = pressure_colour(
@@ -249,7 +228,7 @@ void draw_vectors (
     for (int j = interval / 2; j < ny; j += interval)
         for (int i = interval / 2; i < nx; i += interval)
         {
-            if (!grid.occupancy().fluid(i, j))
+            if (!grid.fluid(i, j))
                 continue;
             const auto point = grid.layout().centre(i, j);
             const auto v =
@@ -285,7 +264,7 @@ void draw_streamlines (
     for (int j = stride_y / 2; j < ny; j += stride_y)
         for (int i = stride_x / 2; i < nx; i += stride_x)
         {
-            if (!grid.occupancy().fluid(i, j))
+            if (!grid.fluid(i, j))
                 continue;
             const auto seed = grid.layout().centre(i, j);
             for (const double direction : {1.0, -1.0})
@@ -394,7 +373,7 @@ void draw_surface (
                          : std::hypot(traction(sample).x,
                                       traction(sample).y));
     const double safe_scale = maximum > 0 ? maximum : 1;
-    if (solver.grid().cut_geometry())
+    if (solver.grid().geometry().cylinder())
     {
         const auto centre =
             viewport.to_screen(local(config.centre));
@@ -413,7 +392,10 @@ void draw_surface (
         if (scalar)
         {
             const auto colour =
-                pressure_colour(value(sample) / safe_scale);
+                std::isfinite(value(sample))
+                    ? pressure_colour(value(sample) /
+                                      safe_scale)
+                    : muted;
             for (int offset = -1; offset <= 1; ++offset)
                 projected_line(
                     frame,
@@ -436,6 +418,8 @@ void draw_surface (
             continue;
         arrow_spacing = 0;
         const auto t = traction(sample);
+        if (!std::isfinite(t.x) || !std::isfinite(t.y))
+            continue;
         const auto p = local(sample.centre);
         const double scale =
             .52 * config.radius / safe_scale;
@@ -538,10 +522,7 @@ void draw_surface (
         line(buffer);
     }
     y += 13;
-    line(solver.grid().cut_geometry()
-             ? "Experimental cut-cell"
-             : "Cell-centre geometry",
-         muted);
+    line("Cut-cell geometry", muted);
     std::snprintf(
         buffer, sizeof(buffer), "Time %.3f s", solver.time()
     );
@@ -572,6 +553,22 @@ void draw_force_history (
              plot.x + 12,
              plot.y + 34,
              "Waiting for accepted force samples",
+             muted);
+        return;
+    }
+    if (std::ranges::any_of(
+            points,
+            [] (const auto &p)
+            {
+                return !std::isfinite(p.total.x) ||
+                       !std::isfinite(p.total.y);
+            }
+        ))
+    {
+        text(frame,
+             plot.x + 12,
+             plot.y + 34,
+             "Incomplete wall stress support",
              muted);
         return;
     }
@@ -889,6 +886,7 @@ void diagnostics (
     {
         line("Positive: anticlockwise");
         line("Grey: unsupported stencil", muted);
+        line("Gold tint: wall estimate", contact);
         if (config.vorticity_range > 0)
         {
             std::snprintf(value,
@@ -970,7 +968,8 @@ void diagnostics (
                   sizeof(value),
                   "%.2f s  |  dt %.3g s",
                   solver.time(),
-                  config.dt);
+                  solver.steps() ? solver.last_timestep()
+                                 : config.dt);
     line(value);
     std::snprintf(value,
                   sizeof(value),
@@ -1003,7 +1002,9 @@ void diagnostics (
                       status.frame_ms);
         line(value, muted);
     }
-    line(status.paused ? "Paused" : "Fixed timestep",
+    line(status.paused     ? "Paused"
+         : config.adaptive ? "Adaptive timestep"
+                           : "Fixed timestep",
          muted);
 }
 
@@ -1116,9 +1117,9 @@ void Visualisation::draw (
                    config_,
                    view,
                    curl,
+                   measurements.vorticity_support(),
                    curl_scale);
-        if (config_.cylinder &&
-            solver.grid().cut_geometry())
+        if (config_.cylinder)
         {
             const auto centre =
                 viewport.to_screen(config_.centre);
@@ -1169,9 +1170,7 @@ void Visualisation::draw (
     text(frame,
          margin + 244,
          19,
-         solver.grid().cut_geometry()
-             ? "Experimental cut-cell channel"
-         : config_.boundary.channel
+         config_.boundary.channel
              ? (config_.cylinder ? "Sustained cylinder flow"
                                  : "Unobstructed channel")
              : (config_.cylinder ? "Enclosed cylinder flow"

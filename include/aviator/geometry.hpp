@@ -55,31 +55,6 @@ class GridLayout
     Vec2 spacing_;
 };
 
-class Occupancy
-{
-  public:
-    explicit Occupancy (
-        GridLayout layout,
-        std::vector<std::uint8_t> solid = {}
-    );
-    const GridLayout &layout () const
-    {
-        return layout_;
-    }
-    std::span<const std::uint8_t> cells () const
-    {
-        return solid_;
-    }
-    bool fluid (int i, int j) const;
-
-  private:
-    GridLayout layout_;
-    std::vector<std::uint8_t> solid_;
-};
-
-Occupancy project (const Circle &circle,
-                   const GridLayout &layout);
-
 class Viewport
 {
   public:
@@ -112,10 +87,5 @@ struct Trace
     TraceEnd end;
 };
 
-Trace trace_segment (const Occupancy &occupancy,
-                     Vec2 from,
-                     Vec2 to,
-                     bool periodic_x = false,
-                     bool periodic_y = false);
 int wrap_index (int index, int size);
 } // namespace aviator

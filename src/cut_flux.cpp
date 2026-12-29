@@ -1,4 +1,5 @@
 #include "aviator/cut_flux.hpp"
+#include <algorithm>
 
 namespace aviator
 {
@@ -56,7 +57,8 @@ CutFluxes::CutFluxes (
                                double length,
                                double distance,
                                CutBoundary boundary,
-                               FluxTerm term)
+                               FluxTerm term,
+                               int normal_axis)
         {
             if (length > 0 && minus != plus &&
                 (minus >= 0 || plus >= 0))
@@ -66,7 +68,8 @@ CutFluxes::CutFluxes (
                                  distance,
                                  boundary,
                                  {term},
-                                 1});
+                                 1,
+                                 normal_axis});
         };
 
         // Midlines split the projected cell balance in
@@ -163,99 +166,147 @@ CutFluxes::CutFluxes (
                                  axis == 0 ? dx : dy,
                                  CutBoundary::interior,
                                  terms,
-                                 4});
+                                 4,
+                                 axis});
             }
 
-        // Transverse edges use the measure of the
-        // appropriate half of the normal pressure face,
-        // with its one shared projected velocity.
-        if (axis == 0)
-        {
-            for (int j = 0; j <= ny; ++j)
-                for (int i = 0; i < nx; ++i)
-                    for (int h : {0, 1})
+        // A periodic transverse face links its two physical
+        // half-cells once.
+        const auto &boundary = g.boundary();
+        const int normal = 1 - axis;
+        const bool periodic = normal == 0
+                                  ? boundary.periodic_x
+                                  : boundary.periodic_y;
+        const int count = normal == 0 ? nx : ny;
+        const double spacing = normal == 0 ? dx : dy;
+        for (int n = 0; n < count + !periodic; ++n)
+            for (int t = 0; t < (normal == 0 ? ny : nx);
+                 ++t)
+                for (int h : {0, 1})
+                {
+                    const int i = normal == 0
+                                      ? std::min(n, nx - 1)
+                                      : t;
+                    const int j = normal == 1
+                                      ? std::min(n, ny - 1)
+                                      : t;
+                    const auto b =
+                        g.half_box(axis, i, j, h);
+                    const double length =
+                        normal == 0 ? g.aperture(0,
+                                                 n * dx,
+                                                 b.bottom,
+                                                 b.top)
+                                          .length
+                                    : g.aperture(1,
+                                                 n * dy,
+                                                 b.left,
+                                                 b.right)
+                                          .length;
+                    const auto at = [&] (int k)
                     {
-                        const auto b =
-                            g.half_box(axis, i, j, h);
-                        const double length =
-                            g.aperture(
-                                 1, j * dy, b.left, b.right
-                            )
-                                .length;
-                        side(j ? owner(i, j - 1, h) : -1,
-                             j < ny ? owner(i, j, h) : -1,
-                             length,
-                             j && j < ny ? dy : dy / 2,
-                             j && j < ny
-                                 ? CutBoundary::interior
-                                 : CutBoundary::wall,
-                             {1, v(i, j), length});
-                    }
-            for (int j = 0; j < ny; ++j)
-            {
-                const double west =
-                    g.faces(0)[u(0, j)].length;
-                const double east =
-                    g.faces(0)[u(nx, j)].length;
-                side(-1,
-                     owner(0, j, 0),
-                     west,
-                     dx / 2,
-                     CutBoundary::inlet,
-                     {0, u(0, j), west});
-                side(owner(nx - 1, j, 1),
-                     -1,
-                     east,
-                     dx / 2,
-                     CutBoundary::outlet,
-                     {0, u(nx, j), east});
-            }
-        }
-        else
-        {
-            for (int i = 0; i <= nx; ++i)
-                for (int j = 0; j < ny; ++j)
-                    for (int h : {0, 1})
+                        return normal == 0 ? owner(k, t, h)
+                                           : owner(t, k, h);
+                    };
+                    const int minus = n ? at(n - 1)
+                                      : periodic
+                                          ? at(count - 1)
+                                          : -1;
+                    const int plus = n < count ? at(n) : -1;
+                    const bool interior =
+                        minus >= 0 && plus >= 0;
+                    const auto tag =
+                        periodic || (n > 0 && n < count)
+                            ? CutBoundary::interior
+                        : normal == 0 && boundary.channel
+                            ? (n == 0 ? CutBoundary::inlet
+                                      : CutBoundary::outlet)
+                            : CutBoundary::wall;
+                    if (tag == CutBoundary::interior &&
+                        !interior)
                     {
-                        const auto b =
-                            g.half_box(axis, i, j, h);
-                        const double length =
-                            g.aperture(
-                                 0, i * dx, b.bottom, b.top
-                            )
-                                .length;
-                        const auto boundary =
-                            i == 0 ? CutBoundary::inlet
-                            : i == nx
-                                ? CutBoundary::outlet
-                                : CutBoundary::interior;
-                        side(i ? owner(i - 1, j, h) : -1,
-                             i < nx ? owner(i, j, h) : -1,
-                             length,
-                             i && i < nx ? dx : dx / 2,
-                             boundary,
-                             {0, u(i, j), length});
+                        if (length > 0)
+                            throw ConfigurationError(
+                                "Open transverse face has "
+                                "a missing dual owner"
+                            );
+                        continue;
                     }
-            for (int i = 0; i < nx; ++i)
+                    side(minus,
+                         plus,
+                         length,
+                         interior ? spacing : spacing / 2,
+                         tag,
+                         {normal,
+                          normal == 0 ? u(n, t) : v(t, n),
+                          length},
+                         normal);
+                }
+        const bool longitudinal_periodic =
+            axis == 0 ? boundary.periodic_x
+                      : boundary.periodic_y;
+        if (!longitudinal_periodic)
+            for (int t = 0; t < (axis == 0 ? ny : nx); ++t)
             {
-                const double south =
-                    g.faces(1)[v(i, 0)].length;
-                const double north =
-                    g.faces(1)[v(i, ny)].length;
+                const int lower =
+                    axis == 0 ? u(0, t) : v(t, 0);
+                const int upper =
+                    axis == 0 ? u(nx, t) : v(t, ny);
+                const double
+                    low = g.faces(axis)[lower].length,
+                    high = g.faces(axis)[upper].length;
+                const double distance =
+                    (axis == 0 ? dx : dy) / 2;
+                const auto low_tag =
+                    axis == 0 && boundary.channel
+                        ? CutBoundary::inlet
+                        : CutBoundary::wall;
+                const auto high_tag =
+                    axis == 0 && boundary.channel
+                        ? CutBoundary::outlet
+                        : CutBoundary::wall;
                 side(-1,
-                     owner(i, 0, 0),
-                     south,
-                     dy / 2,
-                     CutBoundary::wall,
-                     {1, v(i, 0), south});
-                side(owner(i, ny - 1, 1),
+                     axis == 0 ? owner(0, t, 0)
+                               : owner(t, 0, 0),
+                     low,
+                     distance,
+                     low_tag,
+                     {axis, lower, low},
+                     axis);
+                side(axis == 0 ? owner(nx - 1, t, 1)
+                               : owner(t, ny - 1, 1),
                      -1,
-                     north,
-                     dy / 2,
-                     CutBoundary::wall,
-                     {1, v(i, ny), north});
+                     high,
+                     distance,
+                     high_tag,
+                     {axis, upper, high},
+                     axis);
             }
-        }
+        // Two-point diffusion uses the normal separation of
+        // the aperture representatives. Aggregated owners
+        // can project onto the same line.
+        if (g.cylinder())
+            for (auto &link : links)
+                if (link.boundary == CutBoundary::interior)
+                {
+                    const auto a = g.face_point(axis,
+                                                link.minus),
+                               b = g.face_point(axis,
+                                                link.plus);
+                    const bool x = link.normal_axis == 0;
+                    double separation =
+                        x ? b.x - a.x : b.y - a.y;
+                    if (x ? boundary.periodic_x
+                          : boundary.periodic_y)
+                        separation = std::remainder(
+                            separation,
+                            x ? g.layout().domain().x
+                              : g.layout().domain().y
+                        );
+                    link.distance =
+                        std::max(.25 * (x ? dx : dy),
+                                 std::abs(separation));
+                }
     }
 }
 } // namespace aviator

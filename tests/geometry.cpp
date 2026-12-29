@@ -1,4 +1,4 @@
-#include "aviator/geometry.hpp"
+#include "aviator/cut_geometry.hpp"
 #include "aviator/framebuffer.hpp"
 #include "check.hpp"
 
@@ -15,19 +15,13 @@ int main (
 {
     const GridLayout layout({40, 24}, {5, 3});
     const Circle circle({2.25, 1.5}, 0.8);
-    const auto occupancy = project(circle, layout);
+    const CutGeometry geometry(layout, circle);
     const auto solids =
-        std::ranges::count(occupancy.cells(), 1);
-    check(solids == 124, "cell-centre circle occupancy");
-    check(!occupancy.fluid(17, 11) &&
-              occupancy.fluid(0, 0) &&
-              !occupancy.fluid(-1, 0),
-          "solid, fluid and exterior classification");
-    check(
-        project(Circle({0, 0}, 0.5), layout).fluid(39, 23),
-        "projection clips to domain"
-    );
-
+        std::ranges::count(geometry.volume(), 0.);
+    check(solids > 0 &&
+              geometry.solid_at(circle.centre()) &&
+              !geometry.solid_at({.25, .25}),
+          "analytic solid and fluid classification");
     bool rejected = false;
     try
     {
@@ -46,33 +40,75 @@ int main (
               viewport.scale() == 128 && pixel.y == 220,
           "uniform projection and y reversal");
     const auto hit =
-        trace_segment(occupancy, {0.25, 1.55}, {4.9, 1.55});
+        geometry.trace({0.25, 1.55}, {4.9, 1.55});
     const auto exit =
-        trace_segment(occupancy, {0.25, 0.2}, {-1, 0.2});
-    check(hit.end == TraceEnd::solid && hit.point.x == 1.5,
+        geometry.trace({0.25, 0.2}, {-1, 0.2});
+    check(hit.end == TraceEnd::solid &&
+              std::abs(
+                  hit.point.x -
+                  (2.25 - std::sqrt(.8 * .8 - .05 * .05))
+              ) < 1e-14,
           "solid stops backtrace");
     check(exit.end == TraceEnd::outside &&
               exit.point.x == 0,
           "outer wall stops trace");
-    check(
-        trace_segment(occupancy, {0.25, 0.25}, {0.4, 0.25})
-                .end == TraceEnd::complete,
-        "unobstructed segment"
-    );
+    check(geometry.trace({0.25, 0.25}, {0.4, 0.25}).end ==
+              TraceEnd::complete,
+          "unobstructed segment");
 
     const auto non_finite =
         std::numeric_limits<double>::quiet_NaN();
-    check(trace_segment(occupancy,
-                        {0.25, 0.25},
-                        {non_finite, 0.25})
+    check(geometry.trace({0.25, 0.25}, {non_finite, 0.25})
                   .end == TraceEnd::invalid,
           "invalid sample is reported distinctly");
-    const GridLayout corner_grid({2, 2}, {2, 2});
-    const Occupancy corner_mask(corner_grid, {0, 1, 0, 0});
-    check(trace_segment(corner_mask, {0.5, 0.5}, {1.5, 1.5})
-                  .end == TraceEnd::solid,
-          "diagonal cannot cross a blocked cell corner");
-
+    const GridLayout aligned({40, 10}, {8, 2});
+    const CutGeometry quarter(aligned, Circle({2, 1}, .2));
+    const double expected = std::acos(-1.) * .2 * .2 / 4;
+    for (int j : {4, 5})
+        for (int i : {9, 10})
+            check(std::abs(quarter.solid_area(i, j) -
+                           expected) < 1e-14,
+                  "analytic quarter disk area");
+    const auto open = quarter.aperture(0, 2.1, .7, 1.3);
+    check(std::abs(open.length -
+                   (.6 - 2 * std::sqrt(.2 * .2 -
+                                       .1 * .1))) < 1e-14 &&
+              std::abs(open.centre - 1) < 1e-14,
+          "analytic aperture length and centroid");
+    const CutGeometry near(
+        aligned, Circle({2 + 1e-10, 1 - 1e-10}, .2)
+    );
+    double area = 0, dual_area = 0;
+    for (int j = 0; j < 10; ++j)
+        for (int i = 0; i < 40; ++i)
+            area += near.solid_area(i, j);
+    for (std::size_t f = 0; f < near.dual(0).volume.size();
+         ++f)
+        dual_area += near.dual_solid_area(0, f);
+    check(
+        std::abs(area - 4 * expected) < 2e-14 &&
+            std::abs(dual_area - area) < 2e-13,
+        "nearly aligned pressure and staggered solid areas"
+    );
+    bool disconnected = false;
+    try
+    {
+        const CutGeometry invalid(GridLayout({4, 4},
+                                             {1, 1}),
+                                  Circle({.48, .47}, .22));
+    }
+    catch (const ConfigurationError &error)
+    {
+        disconnected =
+            std::string_view(error.what())
+                .find("Disconnected fluid fragments") !=
+            std::string_view::npos;
+    }
+    check(disconnected,
+          "disconnected cut topology rejected");
+    std::cout
+        << "Quarter-disk area, analytic aperture, near "
+           "tangency and disconnected topology verified\n";
     if (argc > 1)
     {
         Framebuffer frame({720, 440});
@@ -82,14 +118,16 @@ int main (
             {
                 const auto p =
                     viewport.to_screen(layout.centre(i, j));
-                frame.rectangle({static_cast<int>(p.x) - 8,
-                                 static_cast<int>(p.y) - 8,
-                                 15,
-                                 15},
-                                occupancy.fluid(i, j)
-                                    ? Colour{33, 55, 74}
-                                    : Colour{117, 171, 192},
-                                true);
+                frame.rectangle(
+                    {static_cast<int>(p.x) - 8,
+                     static_cast<int>(p.y) - 8,
+                     15,
+                     15},
+                    geometry.volume()[layout.cell(i, j)] > 0
+                        ? Colour{33, 55, 74}
+                        : Colour{117, 171, 192},
+                    true
+                );
             }
         frame.circle(pixel.x,
                      pixel.y,

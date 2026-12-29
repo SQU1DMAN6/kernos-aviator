@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 app, window = sys.argv[1:3]
-args = ["--scenario", "open-cylinder", "--geometry", "cut-cell",
+args = ["--scenario", "open-cylinder",
         "--grid", "48", "13", "--domain", "8", "2", "--cylinder", "2", ".93", ".21",
         "--steps", "8", "--dt", ".005", "--window", "800", "440",
         "--framebuffer", "740", "400"]
@@ -48,7 +48,7 @@ with TemporaryDirectory() as directory:
                        zip(balance["defect_ns_per_m"], balance["bound_ns_per_m"]))
 
     loads = state["surface_forces"]
-    assert loads["schema_version"] == 1 and len(csv_rows) == len(loads["segments"])
+    assert loads["schema_version"] == 2 and len(csv_rows) == len(loads["segments"])
     assert math.isclose(loads["reference_speed_m_s"], .4)
     assert math.isclose(loads["dynamic_pressure_pa"], .08)
     assert math.isclose(loads["cd"], loads["drag_n_per_m"] / (.08 * .42))
@@ -59,10 +59,12 @@ with TemporaryDirectory() as directory:
                          for row in csv_rows) for axis in "xy"]
     last = log[-1]["momentum"]
     for forces, name in ((pressure, "pressure"), (viscous, "viscous")):
-        for force, exported, impulse in zip(forces, loads[f"{name}_force_n_per_m"],
-                                            last[f"obstacle_{name}_ns_per_m"]):
-            assert math.isclose(force, exported, abs_tol=1e-14)
-            assert math.isclose(-force * state["dt_s"], impulse, abs_tol=1e-14)
+        for value, exported, discrete, impulse in zip(
+                forces, loads[f"{name}_force_n_per_m"], loads[f"discrete_{name}_force_n_per_m"],
+                last[f"obstacle_{name}_ns_per_m"]):
+            assert math.isclose(value, exported, abs_tol=1e-14)
+            assert math.isclose(-discrete * state["dt_s"], impulse, abs_tol=1e-14)
+    assert loads["pressure_coverage"] == loads["viscous_coverage"] == 1
     assert len(state["u_m_s"]) == len(state["u_aperture_m"])
     assert len(state["v_m_s"]) == len(state["v_aperture_m"])
     assert math.isclose(math.fsum(state["fluid_area_m2"]), 16 - math.pi * .21**2)

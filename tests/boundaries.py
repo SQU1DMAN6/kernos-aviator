@@ -7,41 +7,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-app, probe = sys.argv[1:]
-
-
-def probe_fields(name):
-    result = subprocess.check_output([probe, name], text=True)
-    return [np.fromstring(line, sep=" ") for line in result.splitlines()]
-
-
-u, v = probe_fields("seam-transport")
-profile = .12 * np.sin(2 * np.pi * (np.arange(37) + .5) / 37)
-expected = .68 * profile + .32 * np.roll(profile, 1)
-assert np.max(np.abs(v.reshape(12, 37) - expected)) < 3e-15
-assert np.max(np.abs(u - .4)) < 1e-15
-print("Periodic advection crosses the canonical seam with analytic interpolation")
-
-nx, ny = 27, 13
-j, i = np.mgrid[:ny, :nx]
-for case, expected in (
-    ("seam", np.cos(2 * np.pi * (i + .5) / nx) * np.sin(2 * np.pi * (j + .5) / ny)),
-    ("channel", 1 - (i + .5) / nx),
-):
-    for method in ("jacobi", "multigrid"):
-        u, v, p = probe_fields(f"{case}-{method}")
-        error = np.max(np.abs(p.reshape(ny, nx) - expected))
-        remaining = max(np.max(np.abs(u)), np.max(np.abs(v)))
-        assert error < 1e-5 and remaining < 1e-6, (case, method, error, remaining)
-        print(f"{case} {method}: manufactured pressure max error {error:.4g} Pa, "
-              f"remaining face speed {remaining:.4g} m/s")
-
-diagonal = probe_fields("projection")
-multigrid = probe_fields("projection-multigrid")
-for a, b, limit in zip(diagonal[2:], multigrid[2:], (3e-7, 3e-7, 8e-6)):
-    assert np.max(np.abs(a - b)) < limit
-print("Disconnected masked projection agrees between both preconditioners")
-print(subprocess.check_output([probe, "blocked-channel"], text=True).strip())
+app = sys.argv[1]
 
 
 def run(folder, name, options):
@@ -68,7 +34,10 @@ with TemporaryDirectory() as tmp:
         expected = np.ones(ny) if profile_kind == "uniform" else eta * (1 - eta)
         assert np.allclose(u[:, 0], .4 * expected / expected.mean(), atol=1e-14)
         assert np.max(np.abs(v[[0, -1], :])) == 0
-        div = np.diff(u, axis=1) / dx + np.diff(v, axis=0) / dy
+        ax = np.array(state["u_aperture_m"]).reshape(ny,nx+1)
+        ay = np.array(state["v_aperture_m"]).reshape(ny+1,nx)
+        area = np.array(state["fluid_area_m2"]).reshape(ny,nx)
+        div = (np.diff(ax*u,axis=1)+np.diff(ay*v,axis=0))/area
         for step in records[1:]:
             assert step["converged"] and step["accepted"]
             assert abs(step["signed_flux_imbalance_m2_s"] - step["integrated_divergence_m2_s"]) < 8e-14
@@ -102,7 +71,10 @@ with TemporaryDirectory() as tmp:
                               "--pressure-iterations", "1", "--snapshot", rejected_state,
                               "--diagnostics", rejected_log], capture_output=True, text=True)
     assert attempt.returncode == 3
-    assert json.loads(rejected_state.read_text()) == accepted
+    rejected = json.loads(rejected_state.read_text())
+    assert rejected.pop("timestep")["rejected_steps"] == 1
+    accepted.pop("timestep")
+    assert rejected == accepted
     failure = json.loads(rejected_log.read_text().splitlines()[-1])
     assert failure["event"] == "failure" and failure["step"] == 0 and "converge" in failure["reason"]
     print("A rejected step exports the last accepted state and records its failure reason")

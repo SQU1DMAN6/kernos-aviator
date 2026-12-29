@@ -1,5 +1,6 @@
 #include "aviator/grid.hpp"
 #include "aviator/cut_geometry.hpp"
+#include "aviator/wall.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -36,19 +37,11 @@ bool FaceLayout::active (
 }
 
 Grid::Grid (
-    Occupancy occupancy,
-    Boundary boundary,
-    const CutGeometry *cut
+    CutGeometry geometry
 )
-    : occupancy_(std::move(occupancy)), boundary_(boundary),
-      cut_(cut)
+    : geometry_(std::move(geometry))
 {
-    if (std::ranges::none_of(occupancy_.cells(),
-                             [] (auto solid)
-                             { return solid == 0; }))
-        throw ConfigurationError(
-            "The grid must contain at least one fluid cell"
-        );
+    const auto &boundary = geometry_.boundary();
     if (boundary.channel &&
         (boundary.periodic_x || boundary.periodic_y))
         throw ConfigurationError(
@@ -79,9 +72,9 @@ Grid::Grid (
             for (int i = 0; i < face.extent.width; ++i)
             {
                 auto &role = face.roles[face.index(i, j)];
-                if (cut_ &&
-                    cut_->faces(component)[face.index(i, j)]
-                            .length == 0)
+                if (geometry_
+                        .faces(component)[face.index(i, j)]
+                        .length == 0)
                 {
                     role = FaceRole::wall;
                     continue;
@@ -139,16 +132,29 @@ Grid::Grid (
                 "range"
             );
     }
+    if (geometry_.cylinder())
+        wall_ = std::make_unique<WallReconstruction>(*this);
 }
+
+Grid::Grid (
+    GridLayout layout,
+    Boundary boundary,
+    std::optional<Circle> cylinder
+)
+    : Grid(CutGeometry(layout, cylinder, boundary))
+{
+}
+
+Grid::~Grid () = default;
 
 std::array<int, 2> Grid::cell_coordinates (
     int i, int j
 ) const
 {
     const auto [nx, ny] = layout().extent();
-    if (boundary_.periodic_x && (i < 0 || i >= nx))
+    if (boundary().periodic_x && (i < 0 || i >= nx))
         i = wrap_index(i, nx);
-    if (boundary_.periodic_y && (j < 0 || j >= ny))
+    if (boundary().periodic_y && (j < 0 || j >= ny))
         j = wrap_index(j, ny);
     return {i, j};
 }
@@ -158,7 +164,9 @@ bool Grid::fluid (
 ) const
 {
     const auto cell = cell_coordinates(i, j);
-    return occupancy_.fluid(cell[0], cell[1]);
+    return layout().contains(cell[0], cell[1]) &&
+           geometry_.volume()[layout().cell(cell[0],
+                                            cell[1])] > 0;
 }
 
 double Grid::inlet_velocity (
@@ -168,7 +176,7 @@ double Grid::inlet_velocity (
     const auto &face = faces_[horizontal];
     if (face.role(0, j) != FaceRole::inlet)
         return 0;
-    if (boundary_.inlet == Inlet::uniform)
+    if (boundary().inlet == Inlet::uniform)
         return inlet_scale_;
     const double eta = (j + 0.5) / layout().extent().height;
     return inlet_scale_ * eta * (1 - eta);
@@ -188,13 +196,13 @@ Velocity Grid::initial_velocity (
 ) const
 {
     auto velocity = make_velocity();
-    if (boundary_.channel)
+    if (boundary().channel)
     {
         const auto &face = faces_[horizontal];
         for (int j = 0; j < face.extent.height; ++j)
             for (int i = 0; i < face.extent.width; ++i)
                 if (face.active(i, j) &&
-                    (!boundary_.channel_rest || i == 0))
+                    (!boundary().channel_rest || i == 0))
                     velocity[horizontal][face.index(i, j)] =
                         inlet_velocity(j);
         return velocity;
@@ -248,33 +256,21 @@ double Grid::divergence (
     const Velocity &velocity, int i, int j
 ) const
 {
-    const auto [dx, dy] = layout().spacing();
-    const auto &u = faces_[horizontal];
-    const auto &v = faces_[vertical];
-    if (cut_)
+    const double area =
+        geometry_.volume()[layout().cell(i, j)];
+    if (area == 0)
+        return 0;
+    const auto flux = [&] (Component axis, int x, int y)
     {
-        const double volume =
-            cut_->volume()[layout().cell(i, j)];
-        if (volume == 0)
-            return 0;
-        const auto flux =
-            [&] (Component axis, std::size_t f)
-        {
-            return velocity[axis][f] *
-                   cut_->faces(axis)[f].length;
-        };
-        return (flux(horizontal, u.index(i + 1, j)) -
-                flux(horizontal, u.index(i, j)) +
-                flux(vertical, v.index(i, j + 1)) -
-                flux(vertical, v.index(i, j))) /
-               volume;
-    }
-    return (velocity[horizontal][u.index(i + 1, j)] -
-            velocity[horizontal][u.index(i, j)]) /
-               dx +
-           (velocity[vertical][v.index(i, j + 1)] -
-            velocity[vertical][v.index(i, j)]) /
-               dy;
+        const auto f = faces_[axis].index(x, y);
+        return velocity[axis][f] *
+               geometry_.faces(axis)[f].length;
+    };
+    return (flux(horizontal, i + 1, j) -
+            flux(horizontal, i, j) +
+            flux(vertical, i, j + 1) -
+            flux(vertical, i, j)) /
+           area;
 }
 
 Vec2 Grid::cell_velocity (
@@ -297,7 +293,7 @@ double Grid::sample_component (
     Vec2 point
 ) const
 {
-    if (cut_ && cut_->cylinder().contains(point))
+    if (geometry_.solid_at(point))
         return 0;
     auto coordinates = layout().grid_coordinates(point);
     if (!std::isfinite(coordinates.x) ||
@@ -313,11 +309,11 @@ double Grid::sample_component (
             value < 0 ? value + size : value;
         return wrapped == size ? 0.0 : wrapped;
     };
-    if (boundary_.periodic_x)
+    if (boundary().periodic_x)
         coordinates.x = wrap(coordinates.x, nx);
-    if (boundary_.periodic_y)
+    if (boundary().periodic_y)
         coordinates.y = wrap(coordinates.y, ny);
-    if (boundary_.channel)
+    if (boundary().channel)
         coordinates.x =
             std::clamp(coordinates.x,
                        0.0,
@@ -327,7 +323,7 @@ double Grid::sample_component (
         return 0;
     const int cell_i = static_cast<int>(coordinates.x);
     const int cell_j = static_cast<int>(coordinates.y);
-    if (!occupancy_.fluid(cell_i, cell_j))
+    if (!fluid(cell_i, cell_j))
         return 0;
 
     const auto &face = faces_[component];
@@ -339,7 +335,7 @@ double Grid::sample_component (
             if (face.active(i, j))
                 return velocity[component]
                                [face.index(i, j)];
-            if (boundary_.channel &&
+            if (boundary().channel &&
                 component == vertical && i >= nx &&
                 face.active(nx - 1, j))
                 return velocity[component]

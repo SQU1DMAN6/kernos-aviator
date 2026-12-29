@@ -45,7 +45,7 @@ def aligned_histories(force_path, probe_path):
     coordinates = [coordinate(row) for row in forces]
     for index, (step, time) in enumerate(coordinates):
         if step != index * stride or not math.isclose(time, step * dt, abs_tol=1e-12):
-            raise ValueError("Force history has missing, unordered or irregularly timed samples")
+            raise ValueError("Force history has missing or irregular samples. This analyser requires uniform sampling at the declared fixed timestep.")
 
     probe_ids = [probe["id"] for probe in metadata["probes"]]
     if len(set(probe_ids)) != len(probe_ids):
@@ -145,6 +145,9 @@ def analyse(metadata, forces, probes):
                              "normalised_rms_floor": RMS_FLOOR, "dominance": DOMINANCE,
                              "competing_peak_limit": COMPETING_PEAK_LIMIT},
               "spectra": {}, "reasons": []}
+    if any(row.get("outlet_qualified") == "false" for row in forces):
+        result["reasons"] = ["Outlet backflow occurred with an unresolved exterior state"]
+        return result
     n = len(forces)
     if n < 129 or len(probes) < 2:
         result["reasons"] = ["need two probes and two analysis blocks of at least 64 samples"]
@@ -182,6 +185,9 @@ def analyse(metadata, forces, probes):
         reference_phase = phase(signals["lift"][start:], frequency, sample_dt)
         result.update(status="periodic-signal", frequency_hz=frequency,
                       frequency_resolution_hz=combined["resolution_hz"],
+                      frequency_uncertainty_hz=max(combined["resolution_hz"] / 2,
+                          abs(blocks["lift"][0]["candidate_hz"]-blocks["lift"][1]["candidate_hz"]) / 2),
+                      frequency_uncertainty_basis="half a Fourier bin or half the block-to-block difference, whichever is larger",
                       analysis_interval_s=[times[start], times[-1]],
                       lift_rms=combined["rms"], supporting_probes=supported,
                       strouhal=frequency*diameter/ref if diameter and ref and ref > 0 else None,

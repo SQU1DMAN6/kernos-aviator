@@ -3,6 +3,7 @@
 #include "aviator/geometry.hpp"
 
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace aviator
@@ -21,6 +22,7 @@ struct Aperture
 struct SurfaceSegment
 {
     Vec2 centre;
+    Vec2 centroid;
     Vec2 normal;
     Vec2 normal_integral; // integral of the
                           // outward-from-solid normal
@@ -33,6 +35,7 @@ struct SurfaceSegment
 struct DualMetrics
 {
     Extent extent;
+    bool periodic_x{}, periodic_y{};
     std::vector<double> volume;
     std::vector<double> group_volume;
     std::vector<double> piece_volume;
@@ -43,15 +46,31 @@ struct DualMetrics
 class CutGeometry
 {
   public:
-    CutGeometry (GridLayout layout, Circle cylinder);
+    CutGeometry (GridLayout layout,
+                 std::optional<Circle> cylinder = {},
+                 Boundary boundary = {});
     const GridLayout &layout () const
     {
         return layout_;
     }
-    const Circle &cylinder () const
+    const std::optional<Circle> &cylinder () const
     {
         return cylinder_;
     }
+    const Boundary &boundary () const
+    {
+        return boundary_;
+    }
+    bool solid_at (Vec2 point) const;
+    Vec2 face_point (int axis, std::size_t face) const;
+    Trace
+    trace (Vec2 from, Vec2 to, bool wrap = false) const;
+    double solid_area (int i, int j) const;
+    double minimum_fraction () const;
+    double dual_solid_area (int axis,
+                            std::size_t face) const;
+    std::size_t small_cells () const;
+    std::size_t attached_fragments () const;
     const std::vector<double> &volume () const
     {
         return volume_;
@@ -79,14 +98,14 @@ class CutGeometry
                        double coordinate,
                        double low,
                        double high) const;
-    Occupancy occupancy () const;
     std::size_t memory_bytes () const;
 
   private:
     double fluid_area (Box box) const;
     void attach_fragments (int axis);
     GridLayout layout_;
-    Circle cylinder_;
+    std::optional<Circle> cylinder_;
+    Boundary boundary_;
     std::vector<double> volume_;
     std::array<std::vector<Aperture>, 2> faces_;
     std::array<DualMetrics, 2> dual_;

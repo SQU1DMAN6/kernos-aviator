@@ -81,6 +81,10 @@ std::size_t DualMetrics::index (
     int i, int j
 ) const
 {
+    if (periodic_x && (i < 0 || i >= extent.width))
+        i = wrap_index(i, extent.width);
+    if (periodic_y && (j < 0 || j >= extent.height))
+        j = wrap_index(j, extent.height);
     return static_cast<std::size_t>(j) * extent.width + i;
 }
 
@@ -88,12 +92,14 @@ Aperture CutGeometry::aperture (
     int axis, double coordinate, double low, double high
 ) const
 {
-    const auto [x, y] = cylinder_.centre();
+    if (!cylinder_)
+        return {high - low, (low + high) / 2};
+    const auto [x, y] = cylinder_->centre();
     const long double centre = axis == 0 ? y : x;
     const long double offset =
         static_cast<long double>(coordinate) -
         (axis == 0 ? x : y);
-    const long double r = cylinder_.radius();
+    const long double r = cylinder_->radius();
     if (std::abs(offset) >= r)
         return {high - low, (low + high) / 2};
     const auto half = std::sqrt((r - std::abs(offset)) *
@@ -108,9 +114,7 @@ Aperture CutGeometry::aperture (
                    static_cast<long double>(high));
     const long double left = a - low, right = high - b;
     const auto length = left + right;
-    if (length <=
-        32 * std::numeric_limits<double>::epsilon() *
-            (high - low))
+    if (length <= 0)
         return {};
     return {static_cast<double>(length),
             static_cast<double>((left * (low + a) +
@@ -122,10 +126,12 @@ double CutGeometry::fluid_area (
     Box b
 ) const
 {
-    const auto [cx, cy] = cylinder_.centre();
-    const long double r = cylinder_.radius();
     const double full =
         (b.right - b.left) * (b.top - b.bottom);
+    if (!cylinder_)
+        return full;
+    const auto [cx, cy] = cylinder_->centre();
+    const long double r = cylinder_->radius();
     if (b.right <= cx - r || b.left >= cx + r ||
         b.top <= cy - r || b.bottom >= cy + r)
         return full;
@@ -192,8 +198,13 @@ double CutGeometry::fluid_area (
         (full + static_cast<double>(r * r));
     if (area < -roundoff || area > full + roundoff)
         throw ConfigurationError("Invalid cut-cell area");
-    if (area <= roundoff)
-        return 0;
+    if (area <= 0)
+        throw ConfigurationError(
+            "Positive cut-cell fragment is below geometric "
+            "resolution at (" +
+            std::to_string(b.left) + ", " +
+            std::to_string(b.bottom) + ")"
+        );
     return std::min(area, full);
 }
 
@@ -228,22 +239,27 @@ int CutGeometry::half_index (
 }
 
 CutGeometry::CutGeometry (
-    GridLayout layout, Circle cylinder
+    GridLayout layout,
+    std::optional<Circle> cylinder,
+    Boundary boundary
 )
     : layout_(layout), cylinder_(cylinder),
-      volume_(layout.cells())
+      boundary_(boundary), volume_(layout.cells())
 {
     const auto [nx, ny] = layout_.extent();
     const auto [dx, dy] = layout_.spacing();
-    const auto [cx, cy] = cylinder_.centre();
-    const auto radius = cylinder_.radius();
-    if (cx - radius <= 0 || cy - radius <= 0 ||
-        cx + radius >= layout_.domain().x ||
-        cy + radius >= layout_.domain().y)
-        throw ConfigurationError(
-            "Cut-cell cylinder must lie strictly inside "
-            "the domain"
-        );
+    if (cylinder_)
+    {
+        const auto [cx, cy] = cylinder_->centre();
+        const auto radius = cylinder_->radius();
+        if (cx - radius <= 0 || cy - radius <= 0 ||
+            cx + radius >= layout_.domain().x ||
+            cy + radius >= layout_.domain().y)
+            throw ConfigurationError(
+                "Cut-cell cylinder must lie strictly "
+                "inside the domain"
+            );
+    }
 
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i)
@@ -253,7 +269,11 @@ CutGeometry::CutGeometry (
     for (int axis : {0, 1})
     {
         auto &dual = dual_[axis];
-        dual.extent = {nx + (axis == 0), ny + (axis == 1)};
+        dual.extent = {
+            nx + (axis == 0 && !boundary_.periodic_x),
+            ny + (axis == 1 && !boundary_.periodic_y)};
+        dual.periodic_x = boundary_.periodic_x;
+        dual.periodic_y = boundary_.periodic_y;
         const auto size =
             static_cast<std::size_t>(dual.extent.width) *
             dual.extent.height;
@@ -275,6 +295,10 @@ CutGeometry::CutGeometry (
         attach_fragments(axis);
     }
 
+    if (!cylinder_)
+        return;
+    const auto [cx, cy] = cylinder_->centre();
+    const auto radius = cylinder_->radius();
     // Split once on the half-grid so pressure and both
     // velocity volumes share the same physical arc segments
     // and quadrature locations.
@@ -328,11 +352,17 @@ CutGeometry::CutGeometry (
         const auto v = half_index(
             i, j, y >= (box.bottom + box.top) / 2
         );
+        const Vec2 normal_integral =
+            integrated_normal(a, b, radius);
+        const double length =
+            static_cast<double>(radius * (b - a));
         surface_.push_back(
             {point,
+             {cx + radius * normal_integral.x / length,
+              cy + radius * normal_integral.y / length},
              normal,
-             integrated_normal(a, b, radius),
-             static_cast<double>(radius * (b - a)),
+             normal_integral,
+             length,
              static_cast<double>(angle),
              static_cast<int>(layout_.cell(i, j)),
              {dual_[0].piece_owner[u],
@@ -441,15 +471,164 @@ void CutGeometry::attach_fragments (
         }
 }
 
-Occupancy CutGeometry::occupancy () const
+double CutGeometry::solid_area (
+    int i, int j
+) const
 {
-    std::vector<std::uint8_t> solid(volume_.size());
-    std::ranges::transform(volume_,
-                           solid.begin(),
-                           [] (double area)
-                           { return area == 0; });
-    return Occupancy(layout_, std::move(solid));
+    const auto b = cell_box(i, j);
+    return (b.right - b.left) * (b.top - b.bottom) -
+           volume_[layout_.cell(i, j)];
 }
+
+double CutGeometry::minimum_fraction () const
+{
+    const auto h = layout_.spacing();
+    double minimum = 1;
+    for (const auto area : volume_)
+        if (area > 0)
+            minimum = std::min(minimum, area / (h.x * h.y));
+    return minimum;
+}
+
+double CutGeometry::dual_solid_area (
+    int axis, std::size_t face
+) const
+{
+    const auto &d = dual_[axis];
+    const auto h = layout_.spacing();
+    const std::size_t i = face % d.extent.width,
+                      j = face / d.extent.width;
+    const bool half =
+        axis == 0 ? !d.periodic_x &&
+                        (i == 0 ||
+                         i + 1 == static_cast<std::size_t>(
+                                      d.extent.width
+                                  ))
+                  : !d.periodic_y &&
+                        (j == 0 ||
+                         j + 1 == static_cast<std::size_t>(
+                                      d.extent.height
+                                  ));
+    return std::max(
+        0., (half ? .5 : 1.) * h.x * h.y - d.volume[face]
+    );
+}
+
+std::size_t CutGeometry::small_cells () const
+{
+    const auto h = layout_.spacing();
+    return std::ranges::count_if(
+        volume_,
+        [&] (double area)
+        { return area > 0 && area < .1 * h.x * h.y; }
+    );
+}
+
+std::size_t CutGeometry::attached_fragments () const
+{
+    std::size_t count = 0;
+    for (const auto &d : dual_)
+        for (std::size_t i = 0; i < d.volume.size(); ++i)
+            count += d.group_volume[i] > 0 &&
+                     d.group_volume[i] != d.volume[i];
+    return count;
+}
+
+Vec2 CutGeometry::face_point (
+    int axis, std::size_t face
+) const
+{
+    const auto &d = dual_[axis];
+    const auto h = layout_.spacing();
+    const auto f = faces_[axis][face];
+    const auto i = face % d.extent.width,
+               j = face / d.extent.width;
+    return axis == 0 ? Vec2{i * h.x, f.centre}
+                     : Vec2{f.centre, j * h.y};
+}
+
+bool CutGeometry::solid_at (
+    Vec2 point
+) const
+{
+    if (!cylinder_)
+        return false;
+    const auto domain = layout_.domain();
+    const auto c = cylinder_->centre();
+    if (boundary_.periodic_x)
+        point.x =
+            c.x + std::remainder(point.x - c.x, domain.x);
+    if (boundary_.periodic_y)
+        point.y =
+            c.y + std::remainder(point.y - c.y, domain.y);
+    return cylinder_->contains(point);
+}
+
+Trace CutGeometry::trace (
+    Vec2 from, Vec2 to, bool wrap
+) const
+{
+    const auto [width, height] = layout_.domain();
+    const Vec2 step{to.x - from.x, to.y - from.y};
+    if (!std::isfinite(from.x) || !std::isfinite(from.y) ||
+        !std::isfinite(step.x) || !std::isfinite(step.y))
+        return {from, TraceEnd::invalid};
+    if (solid_at(from))
+        return {from, TraceEnd::solid};
+    double end = 1;
+    TraceEnd status = TraceEnd::complete;
+    const auto clip = [&] (double a,
+                           double delta,
+                           double span,
+                           bool periodic)
+    {
+        if (wrap && periodic)
+            return;
+        if (a < 0 || a > span)
+            end = 0, status = TraceEnd::outside;
+        else if ((delta > 0 && a + delta > span) ||
+                 (delta < 0 && a + delta < 0))
+        {
+            end = std::min(
+                end, ((delta > 0 ? span : 0) - a) / delta
+            );
+            status = TraceEnd::outside;
+        }
+    };
+    clip(from.x, step.x, width, boundary_.periodic_x);
+    clip(from.y, step.y, height, boundary_.periodic_y);
+    const double a = step.x * step.x + step.y * step.y;
+    if (cylinder_ && a > 0)
+    {
+        const auto c = cylinder_->centre();
+        const int px = wrap && boundary_.periodic_x,
+                  py = wrap && boundary_.periodic_y;
+        for (int j = -py; j <= py; ++j)
+            for (int i = -px; i <= px; ++i)
+            {
+                const Vec2 origin{from.x - c.x - i * width,
+                                  from.y - c.y -
+                                      j * height};
+                const double b =
+                    origin.x * step.x + origin.y * step.y;
+                const double c0 = origin.x * origin.x +
+                                  origin.y * origin.y -
+                                  cylinder_->radius() *
+                                      cylinder_->radius();
+                const double d = b * b - a * c0;
+                if (b < 0 && d >= 0)
+                {
+                    const double hit =
+                        c0 / (-b + std::sqrt(d));
+                    if (hit >= 0 && hit <= end)
+                        end = hit, status = TraceEnd::solid;
+                }
+            }
+    }
+    return {{from.x + end * step.x, from.y + end * step.y},
+            status};
+}
+
 std::size_t CutGeometry::memory_bytes () const
 {
     std::size_t bytes =

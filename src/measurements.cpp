@@ -80,7 +80,9 @@ constexpr std::array energy_columns{
     "operator_constraint_w_m",
     "operator_pressure_w_m",
     "operator_defect_w_m",
-    "operator_bound_w_m"};
+    "operator_bound_w_m",
+    "body_w_m",
+    "operator_body_w_m"};
 
 std::array<double, energy_columns.size()> energy_values (
     const EnergySample &e
@@ -91,25 +93,18 @@ std::array<double, energy_columns.size()> energy_values (
                                      unavailable,
                                      unavailable,
                                      unavailable,
+                                     unavailable,
                                      unavailable});
-    return {e.stored,
-            e.rate,
-            e.inlet,
-            e.outlet,
-            e.pressure,
-            e.stationary_wall,
-            e.prescribed,
-            e.dissipation,
-            e.coverage,
-            e.backflow,
-            e.backflow_power,
-            e.resolved_residual,
-            w.advection,
-            w.viscosity,
-            w.constraint,
-            w.pressure,
-            e.work_defect,
-            e.work_bound};
+    return {e.stored,         e.rate,
+            e.inlet,          e.outlet,
+            e.pressure,       e.stationary_wall,
+            e.prescribed,     e.dissipation,
+            e.coverage,       e.backflow,
+            e.backflow_power, e.resolved_residual,
+            w.advection,      w.viscosity,
+            w.constraint,     w.pressure,
+            e.work_defect,    e.work_bound,
+            e.body,           w.body};
 }
 
 void probe_json (
@@ -156,7 +151,8 @@ Measurements::Measurements (
         "forces",
         "step,time_s,status,pressure_fx_n_m,pressure_fy_n_"
         "m,viscous_fx_n_m,viscous_fy_n_m,"
-        "drag_n_m,lift_n_m,dynamic_pressure_pa,cd,cl"
+        "drag_n_m,lift_n_m,dynamic_pressure_pa,cd,cl,"
+        "outlet_qualified"
     );
     history_header(
         probe_csv_,
@@ -188,16 +184,20 @@ void Measurements::metadata (
         << version << "\",\"kind\":\"" << kind
         << "\",\"scenario\":\"" << scenario_name(config_)
         << "\",\"geometry\":\""
-        << (grid_.cut_geometry() ? "cut-cell"
-                                 : "cell-centre")
-        << "\",\"experimental_geometry\":"
-        << (grid_.cut_geometry() ? "true" : "false")
+        << "cut-cell\",\"experimental_geometry\":true"
         << ",\"grid\":[" << config_.grid.width << ','
         << config_.grid.height << "],\"domain_m\":["
         << config_.domain.x << ',' << config_.domain.y
         << "],\"density_kg_m3\":" << config_.density
         << ",\"viscosity_pa_s\":" << config_.viscosity
         << ",\"dt_s\":" << config_.dt
+        << ",\"timestep_mode\":\""
+        << (config_.adaptive ? "adaptive" : "fixed") << '"'
+        << ",\"body_acceleration_m_s2\":["
+        << config_.body_force.x << ','
+        << config_.body_force.y << ']'
+        << ",\"top_wall_speed_m_s\":"
+        << config_.boundary.top_wall_speed
         << ",\"history_every\":" << config_.history_every
         << ",\"cylinder_m\":";
     if (config_.cylinder)
@@ -381,7 +381,10 @@ void Measurements::accepted (
         {
             force_csv_
                 << (force->initial_placeholder ? "initial"
-                                               : "valid");
+                    : std::isfinite(force->total.x) &&
+                            std::isfinite(force->total.y)
+                        ? "valid"
+                        : "insufficient-wall-support");
             numbers(force_csv_,
                     {force->pressure.x,
                      force->pressure.y,
@@ -395,7 +398,10 @@ void Measurements::accepted (
         }
         else
             force_csv_ << "no-surface,,,,,,,,,";
-        force_csv_ << '\n';
+        force_csv_ << ','
+                   << (solver.backflow_observed() ? "false"
+                                                  : "true")
+                   << '\n';
     }
     if (sample && probe_csv_.is_open() && probes_)
         for (std::size_t k = 0;
@@ -451,6 +457,15 @@ void Measurements::snapshot (
         comma = true;
         number(out, v, true);
     }
+    out << "],\"vorticity_support\":[";
+    comma = false;
+    for (const auto support : field_->support())
+    {
+        if (comma)
+            out << ',';
+        comma = true;
+        json_text(out, gradient_support_name(support));
+    }
     out << "],\"probe_value_columns\":[\"u_m_s\",\"v_m_s\","
            "\"speed_m_s\","
            "\"pressure_pa_relative\",\"vorticity_per_s\"],"
@@ -487,6 +502,15 @@ std::span<const double> Measurements::vorticity () const
                   : std::span<const double>{};
 }
 
+std::span<const GradientSupport>
+Measurements::vorticity_support () const
+{
+    return field_ ? std::span<const GradientSupport>(
+                        field_->support()
+                    )
+                  : std::span<const GradientSupport>{};
+}
+
 bool Measurements::active () const
 {
     return energy_.has_value() || track_forces_ ||
@@ -499,7 +523,7 @@ std::size_t Measurements::memory_bytes () const
     return (field_ ? field_->memory_bytes() : 0) +
            (probes_ ? probes_->memory_bytes() : 0) +
            forces_.size() * sizeof(ForceSample) +
-           (energy_ ? energy_->memory_bytes() : 0);
+           (energy_ ? sizeof(EnergyBudget) : 0);
 }
 
 void Measurements::close ()

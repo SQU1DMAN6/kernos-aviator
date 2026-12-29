@@ -28,6 +28,7 @@ struct DualLink
     CutBoundary boundary;
     std::array<FluxTerm, 4> terms{};
     int term_count{};
+    int normal_axis{};
 
     double flux (const Velocity &velocity) const;
 };

@@ -100,6 +100,22 @@ Configuration parse_configuration (
             number(config.radius);
             cylinder_set = true;
         }
+        else if (flag == "--body-force")
+            vector(config.body_force);
+        else if (flag == "--top-wall-speed")
+            number(config.boundary.top_wall_speed);
+        else if (flag == "--adaptive")
+            config.adaptive = true;
+        else if (flag == "--min-dt")
+        {
+            number(config.minimum_dt);
+            if (config.minimum_dt <= 0)
+                throw ConfigurationError(
+                    "Minimum timestep must be positive"
+                );
+        }
+        else if (flag == "--adaptive-cfl")
+            number(config.adaptive_cfl);
         else if (flag == "--dt")
             number(config.dt);
         else if (flag == "--window")
@@ -198,19 +214,6 @@ Configuration parse_configuration (
             config.surface_csv = argument();
         else if (flag == "--frame")
             config.frame = argument();
-        else if (flag == "--geometry")
-        {
-            const auto geometry = argument();
-            if (geometry == "cell-centre")
-                config.geometry =
-                    GeometryModel::cell_centre;
-            else if (geometry == "cut-cell")
-                config.geometry = GeometryModel::cut_cell;
-            else
-                throw ConfigurationError(
-                    "Unknown geometry model"
-                );
-        }
         else if (flag == "--scenario")
         {
             const auto scenario = argument();
@@ -409,12 +412,6 @@ void validate (
                 "Invalid probe position for " + probe->id
             );
     }
-    if (config.geometry == GeometryModel::cut_cell &&
-        (!boundary.channel || !config.cylinder))
-        throw ConfigurationError(
-            "Cut-cell geometry requires the open-cylinder "
-            "scenario"
-        );
     if (boundary.channel &&
         (boundary.periodic_x || boundary.periodic_y))
         throw ConfigurationError(
@@ -464,6 +461,15 @@ void validate (
             "Invalid display range, vector interval or "
             "pressure iteration limit"
         );
+    if (!std::isfinite(config.body_force.x) ||
+        !std::isfinite(config.body_force.y) ||
+        !std::isfinite(boundary.top_wall_speed) ||
+        (boundary.top_wall_speed != 0 &&
+         (boundary.channel || boundary.periodic_y)))
+        throw ConfigurationError(
+            "Body acceleration must be finite and a moving "
+            "top wall requires a closed y boundary"
+        );
     if (!std::isfinite(config.initial_velocity.x) ||
         !std::isfinite(config.initial_velocity.y))
         throw ConfigurationError(
@@ -494,13 +500,14 @@ void validate (
             "Cell sizes, density and timestep must support "
             "finite numerical coefficients"
         );
-    const double viscous =
-        4 * (config.viscosity / config.density) *
-        config.dt * (1.0 / (dx * dx) + 1.0 / (dy * dy));
-    if (!std::isfinite(viscous) || viscous > 1)
+    if (!std::isfinite(config.minimum_dt) ||
+        config.minimum_dt < 0 ||
+        config.minimum_dt > config.dt ||
+        !(config.adaptive_cfl > 0 &&
+          config.adaptive_cfl <= .9))
         throw ConfigurationError(
-            "Timestep exceeds the explicit diffusion limit "
-            "for this grid and viscosity"
+            "Invalid minimum timestep or adaptive CFL "
+            "safety factor"
         );
 }
 
@@ -535,12 +542,11 @@ const char *view_name (
 
 const char *usage ()
 {
-    return "Kernos Aviator 0.0.4\n"
+    return "Kernos Aviator 0.0.5\n"
            "  --scenario "
            "cylinder|empty|channel|open-cylinder   --grid "
            "NX NY     "
            "     --domain WIDTH HEIGHT\n"
-           "  --geometry cell-centre|cut-cell\n"
            "  --inlet uniform|parabolic U_MEAN   "
            "--outlet-pressure PA\n"
            "  --periodic x|y|xy   "
@@ -549,6 +555,10 @@ const char *usage ()
            "     --dt SECONDS\n"
            "  --initial-velocity UX UY    --cylinder X Y R "
            "      --pressure-iterations N\n"
+           "  --adaptive --min-dt SECONDS --adaptive-cfl "
+           "FACTOR\n"
+           "  --body-force AX AY          --top-wall-speed "
+           "M_S\n"
            "  --headless                  --steps N        "
            "     --help\n"
            "  --window WIDTH HEIGHT      --framebuffer "

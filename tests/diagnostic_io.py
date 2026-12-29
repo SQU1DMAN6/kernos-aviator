@@ -26,45 +26,45 @@ def read_csv(path):
 
 with TemporaryDirectory() as directory:
     d = Path(directory)
-    for geometry in ("cell-centre", "cut-cell"):
-        opts = ["--scenario", "open-cylinder", "--grid", "48", "13", "--geometry", geometry,
-                "--cylinder", "2", ".9", ".2", "--dt", ".005", "--steps", "12"]
-        plain, rich, repeat = (d / f"{name}.json" for name in ("plain", "rich", "repeat"))
-        forces, probes, energy = (d / f"{name}.csv" for name in ("forces", "probes", "energy"))
-        run(["--headless", *opts, "--snapshot", plain])
-        extra = ["--snapshot-diagnostics", "--force-history", forces, "--probe-history", probes,
-                 "--energy-history", energy, "--probe", "at", "3.5", "1",
-                 "--probe-label", "at", 'Station "A"\nwith a line break',
-                 "--wake-probe", "x4", "4", "0", "--probe", "disabled", "4", "1",
-                 "--disable-probe", "disabled", "--history-every", "3"]
-        run(["--headless", *opts, *extra, "--snapshot", rich])
-        data, baseline = json.loads(rich.read_text()), json.loads(plain.read_text())
-        assert list(data)[:-1] == list(baseline)
-        details = data.pop("flow_diagnostics")
-        assert data == baseline, "diagnostics changed accepted state"
-        force_rows, probe_rows, energy_rows = map(read_csv, (forces, probes, energy))
-        assert [int(r["step"]) for r in force_rows] == [0, 3, 6, 9, 12]
-        assert [int(r["step"]) for r in energy_rows] == [0, 3, 6, 9, 12]
-        assert [r["id"] for r in probe_rows] == ["at", "x4", "disabled"] * 5
-        assert all(r["status"] == "disabled" and not r["u_m_s"] for r in probe_rows[2::3])
-        assert force_rows[0]["status"] == "initial" and not energy_rows[0]["rate_w_m"]
-        assert float(force_rows[-1]["drag_n_m"]) == baseline["surface_forces"]["drag_n_per_m"]
-        assert float(probe_rows[-3]["vorticity_per_s"]) == details["probes"][0]["values"][-1]
-        assert float(energy_rows[-1]["stored_j_m"]) == details["energy"]["stored_j_m"]
-        assert details["metadata"]["experimental_geometry"] == (geometry == "cut-cell")
-        assert None in details["vorticity_per_s"] and len(details["vorticity_per_s"]) == 48*13
-        assert 0 < details["energy"]["strain_coverage"] < 1
-        assert details["energy"]["prescribed_work_w_m"] is None
-        if geometry == "cut-cell":
-            assert all(abs(float(r["operator_defect_w_m"])) <= float(r["operator_bound_w_m"])
-                       for r in energy_rows[1:])
-        expected = tuple(path.read_bytes() for path in (forces, probes, energy))
-        frontend = [] if window == "ON" else ["--headless"]
-        run([*frontend, *opts, *extra, "--snapshot", repeat, "--visualisation", "vorticity"])
-        assert rich.read_bytes() == repeat.read_bytes()
-        assert expected == tuple(path.read_bytes() for path in (forces, probes, energy))
-        run(["--headless", *opts, "--probe-history", probes, "--force-history", probes], 2)
-        print(geometry, "history cadence, read-only state, force/probe/energy consistency and replay")
+    geometry = "cut-cell"
+    opts = ["--scenario", "open-cylinder", "--grid", "48", "13",
+            "--cylinder", "2", ".9", ".2", "--dt", ".005", "--steps", "12"]
+    plain, rich, repeat = (d / f"{name}.json" for name in ("plain", "rich", "repeat"))
+    forces, probes, energy = (d / f"{name}.csv" for name in ("forces", "probes", "energy"))
+    run(["--headless", *opts, "--snapshot", plain])
+    extra = ["--snapshot-diagnostics", "--force-history", forces, "--probe-history", probes,
+             "--energy-history", energy, "--probe", "at", "3.5", "1",
+             "--probe-label", "at", 'Station "A"\nwith a line break',
+             "--wake-probe", "x4", "4", "0", "--probe", "disabled", "4", "1",
+             "--disable-probe", "disabled", "--history-every", "3"]
+    run(["--headless", *opts, *extra, "--snapshot", rich])
+    data, baseline = json.loads(rich.read_text()), json.loads(plain.read_text())
+    assert list(data)[:-1] == list(baseline)
+    details = data.pop("flow_diagnostics")
+    assert data == baseline, "diagnostics changed accepted state"
+    force_rows, probe_rows, energy_rows = map(read_csv, (forces, probes, energy))
+    assert [int(r["step"]) for r in force_rows] == [0, 3, 6, 9, 12]
+    assert [int(r["step"]) for r in energy_rows] == [0, 3, 6, 9, 12]
+    assert [r["id"] for r in probe_rows] == ["at", "x4", "disabled"] * 5
+    assert all(r["status"] == "disabled" and not r["u_m_s"] for r in probe_rows[2::3])
+    assert force_rows[0]["status"] == "initial" and not energy_rows[0]["rate_w_m"]
+    assert float(force_rows[-1]["drag_n_m"]) == baseline["surface_forces"]["drag_n_per_m"]
+    assert float(probe_rows[-3]["vorticity_per_s"]) == details["probes"][0]["values"][-1]
+    assert float(energy_rows[-1]["stored_j_m"]) == details["energy"]["stored_j_m"]
+    assert details["metadata"]["experimental_geometry"] == (geometry == "cut-cell")
+    assert None in details["vorticity_per_s"] and len(details["vorticity_per_s"]) == 48*13
+    assert 0 < details["energy"]["strain_coverage"] < 1
+    assert details["energy"]["prescribed_work_w_m"] is None
+    if geometry == "cut-cell":
+        assert all(abs(float(r["operator_defect_w_m"])) <= float(r["operator_bound_w_m"])
+                   for r in energy_rows[1:])
+    expected = tuple(path.read_bytes() for path in (forces, probes, energy))
+    frontend = [] if window == "ON" else ["--headless"]
+    run([*frontend, *opts, *extra, "--snapshot", repeat, "--visualisation", "vorticity"])
+    assert rich.read_bytes() == repeat.read_bytes()
+    assert expected == tuple(path.read_bytes() for path in (forces, probes, energy))
+    run(["--headless", *opts, "--probe-history", probes, "--force-history", probes], 2)
+    print(geometry, "history cadence, read-only state, force/probe/energy consistency and replay")
 
     rejected, force_rows = d / "rejected.json", d / "rejected-forces.csv"
     run(["--headless", "--scenario", "empty", "--steps", "1", "--pressure-iterations", "1",

@@ -1,9 +1,10 @@
 #pragma once
 
-#include "aviator/geometry.hpp"
+#include "aviator/cut_geometry.hpp"
 
 #include <array>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace aviator
@@ -36,25 +37,27 @@ struct FaceLayout
 
 using Velocity = std::array<std::vector<double>, 2>;
 
-class CutGeometry;
+class WallReconstruction;
 
 class Grid
 {
   public:
-    explicit Grid (Occupancy occupancy,
-                   Boundary boundary = {},
-                   const CutGeometry *cut = nullptr);
-    const CutGeometry *cut_geometry () const
+    explicit Grid (CutGeometry geometry);
+    Grid (GridLayout layout,
+          Boundary boundary = {},
+          std::optional<Circle> cylinder = {});
+    ~Grid ();
+    const WallReconstruction *wall () const
     {
-        return cut_;
+        return wall_.get();
     }
-    const Occupancy &occupancy () const
+    const CutGeometry &geometry () const
     {
-        return occupancy_;
+        return geometry_;
     }
     const GridLayout &layout () const
     {
-        return occupancy_.layout();
+        return geometry_.layout();
     }
     const FaceLayout &faces (
         Component component
@@ -64,7 +67,7 @@ class Grid
     }
     const Boundary &boundary () const
     {
-        return boundary_;
+        return geometry_.boundary();
     }
     std::array<int, 2> cell_coordinates (int i,
                                          int j) const;
@@ -85,9 +88,8 @@ class Grid
                           Vec2 point) const;
 
   private:
-    Occupancy occupancy_;
-    Boundary boundary_;
-    const CutGeometry *cut_;
+    CutGeometry geometry_;
+    std::unique_ptr<WallReconstruction> wall_;
     double inlet_scale_{};
     std::array<FaceLayout, 2> faces_;
 };
@@ -112,12 +114,5 @@ double bilinear (
     );
 }
 
-inline Vec2 departure (
-    Vec2 position, Vec2 velocity, double dt
-)
-{
-    return {position.x - dt * velocity.x,
-            position.y - dt * velocity.y};
-}
 } // namespace numerical
 } // namespace aviator

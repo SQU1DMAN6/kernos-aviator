@@ -9,9 +9,10 @@ using namespace aviator;
 int main ()
 {
     const GridLayout layout({26, 18}, {4, 2.25});
-    const Grid free{Occupancy(layout)};
-    const Grid masked(project(Circle({1.25, 1.125}, 0.3),
-                              layout));
+    const Grid free(layout);
+    const Grid masked(layout,
+                      {},
+                      Circle({1.25, 1.125}, .3));
     const auto initial = free.initial_velocity({0.4, 0});
     const auto velocity = masked.initial_velocity({0.4, 0});
     check(velocity[horizontal].size() == 27 * 18 &&
@@ -46,8 +47,9 @@ int main ()
     const auto wall = free.sample_velocity(initial, {2, 0});
     check(std::hypot(wall.x, wall.y) < 1e-14,
           "stationary wall interpolation");
-    std::cout << "MAC face storage, mask boundaries and "
-                 "rectangular indexing passed; "
-              << "empty-box initial max divergence "
-              << maximum_divergence << " /s\n";
+    std::cout
+        << "MAC face storage, aperture boundaries and "
+           "rectangular indexing passed; "
+        << "empty-box initial max divergence "
+        << maximum_divergence << " /s\n";
 }

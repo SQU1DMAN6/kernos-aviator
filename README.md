@@ -1,8 +1,8 @@
 # Kernos Aviator
 
-Kernos Aviator v0.0.4 simulates viscous, incompressible flow in a
+Kernos Aviator v0.0.5 simulates viscous, incompressible flow in a
 two-dimensional enclosure or a sustained channel with a stationary cylinder. It presents the computed fields through
-a software framebuffer on Linux. The same solver supports headless validation
+a software framebuffer on Linux using cut-cell geometry. The same solver supports headless validation
 and exports full numerical fields for analysis.
 
 ## Build and run
@@ -22,7 +22,7 @@ streamlines and **4** for relative pressure. The colour bar gives speed in m/s.
 Arrowheads give flow direction and the sample arrow explains the length scale. **Space** pauses or resumes the solver. **Esc** closes the
 window. Choose the stationary cylinder location and radius on the command line
 in metres. Choose `--scenario channel` for unobstructed sustained flow,
-`cylinder` for the legacy enclosure, or `empty` for an empty enclosure.
+`cylinder` for the closed enclosure, or `empty` for an empty enclosure.
 
 ```sh
 build/release/kernos-aviator --cylinder 1.4 1.125 0.25 --initial-velocity 0.4 0
@@ -37,10 +37,10 @@ scenarios accept `--periodic x|y|xy`. Select a pressure preconditioner with
 `--pressure-preconditioner jacobi|multigrid`. Channels default to multigrid and
 enclosed cases default to Jacobi. A headless run defaults to 100 fixed steps. The
 window runs until closed, or until it reaches a supplied `--steps` count.
-When increasing the resolution or viscosity, set a correspondingly smaller
-`--dt`. The configuration rejects timesteps outside the explicit diffusion
-bound. Exit statuses are 2 for configuration errors, 3 for numerical failure
-and 4 for platform, allocation or output errors.
+Finer grids and faster flow can require a smaller `--dt` to satisfy the
+advective limit. With `--adaptive`, `--dt` sets the maximum timestep.
+Viscous diffusion is implicit. Exit statuses are 2 for configuration errors,
+3 for numerical failure and 4 for platform, allocation or output errors.
 
 Plain `make` builds Release with the SDL3 window. Use `make CONFIG=debug` for
 a debug build, `make CONFIG=sanitisers` for AddressSanitizer and
@@ -51,22 +51,15 @@ build directory. Test logs and captures saved under `evidence/` are kept.
 
 ## Surface loads
 
-Cell-centre geometry is the 0.0.3 default. The experimental cut-cell solver
-supports the sustained open-cylinder scenario.
+Keys **5** through **0** show pressure, shear, normals and tractions on the
+actual cylinder surface. The exports provide physical stress integrals and
+separate discrete wall reactions. See the
+[force and wake qualification](docs/changes/0.0.5.md).
 
 ```sh
-build/release/kernos-aviator --scenario open-cylinder --geometry cut-cell \
-  --cylinder 2 .9 .2 --visualisation surface-pressure
-build/release/kernos-aviator --headless --scenario open-cylinder --geometry cut-cell \
-  --steps 160 --dt .00125 --snapshot build/state.json --surface-csv build/surface.csv
+build/release/kernos-aviator --scenario open-cylinder --visualisation surface-pressure
+build/release/kernos-aviator --scenario open-cylinder --adaptive --dt .04 --min-dt .0001
 ```
-
-Keys **5**, **6** and **7** show surface pressure, shear and normals. Keys
-**8**, **9** and **0** show pressure traction, viscous traction and total
-traction with the resultant. Surface views show cylinder loads per metre
-of span. The JSON and CSV exports contain the individual surface segments
-and their traction values. The [milestone record](docs/changes/0.0.3.md)
-describes the force convergence checks and the scope of the experimental solver.
 
 ## Flow diagnostics
 
@@ -91,6 +84,7 @@ supports one. A short run may return an inconclusive result.
 - [Numerical methods and limitations](docs/numerical-methods.md)
 - [Coordinate systems](docs/coordinate-systems.md)
 - [Sustained-flow scene](docs/sustained-flow-scene.md)
+- [0.0.5 acceptance and reproduction](docs/milestone-005.md)
 - [0.0.2 implementation and validation](docs/changes/0.0.2.md)
 - [Milestone 001 acceptance](docs/milestone-001.md)
 - [Test and benchmark reproduction](tests/README.md)

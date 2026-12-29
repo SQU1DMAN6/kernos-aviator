@@ -46,6 +46,11 @@ for label, bad in (("stationary", np.zeros_like(times)), ("linear drift", .02*ti
     assert result["frequency_hz"] is result["strouhal"] is None
     print("Inconclusive", label)
 
+with_backflow = force(signal)
+with_backflow[40]["outlet_qualified"] = "false"
+assert analyse(metadata, with_backflow, velocity)["status"] == "inconclusive"
+assert result["frequency_hz"] is None
+print("Exterior backflow disqualifies a periodic signal")
 bad_probe = [dict(row, v_m_s="") for row in velocity["b"]]
 assert analyse(metadata, force(signal), {"a": velocity["a"], "b": bad_probe})["status"] == "inconclusive"
 assert analyse(dict(metadata, reference_speed_m_s=0), force(signal), velocity)["strouhal"] is None

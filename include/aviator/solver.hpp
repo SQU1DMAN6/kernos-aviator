@@ -37,18 +37,6 @@ struct ProjectionReport
     bool converged{};
 };
 
-namespace numerical
-{
-void advect (const Grid &grid,
-             const Velocity &input,
-             double dt,
-             Velocity &output);
-void diffuse (const Grid &grid,
-              const Velocity &input,
-              double viscosity_dt,
-              Velocity &output);
-} // namespace numerical
-
 class PressureProjection
 {
   public:
@@ -73,7 +61,6 @@ class PressureProjection
   private:
     double precondition (bool initial,
                          ProjectionReport &report);
-    void zero_mean (std::vector<double> &field);
     double
     apply_stencil (std::size_t index,
                    const std::vector<double> &field) const;
@@ -84,18 +71,18 @@ class PressureProjection
     std::vector<double> residual_scale_;
     std::optional<PressureMultigrid> multigrid_;
     double assembly_ms_{};
-    std::vector<int> component_;
-    std::vector<int> component_sizes_;
-    std::vector<std::uint8_t> anchored_;
-    std::vector<double> component_sum_, correction_, rhs_,
-        residual_, direction_, product_, preconditioned_;
-    double wx_, wy_;
+    std::optional<PressureRegions> regions_;
+    std::vector<double> correction_, rhs_, residual_,
+        direction_, product_, preconditioned_;
 };
 
 struct ChannelReport
 {
     double inlet_flux{}, outlet_flux{}, backflow{},
         backflow_height{};
+    Vec2 backflow_interior_momentum;
+    double backflow_interior_power{};
+    bool outlet_qualified = true;
     double outlet_adjacent_pressure{},
         outlet_pressure_range{};
     double outlet_pressure_change =
@@ -112,17 +99,22 @@ struct StepReport
     std::optional<MomentumBalance> momentum;
     std::optional<OperatorWork> operator_work;
     double maximum_speed{};
-    double courant{};
+    double courant{}, local_advective_rate{};
+    double accepted_dt{}, attempted_dt{}, minimum_dt{},
+        reconstruction_rate{};
+    std::size_t rejected_steps{};
+    std::string_view limiting_condition =
+        "configured-maximum";
+    std::string rejection_reason;
     double solver_ms{};
-    double pressure_ms{};
+    double pressure_ms{}, momentum_ms{};
     bool accepted{};
 };
 
 class Solver
 {
   public:
-    Solver (Occupancy occupancy,
-            const Configuration &config);
+    explicit Solver (const Configuration &config);
     Solver (const Solver &) = delete;
     Solver &operator= (const Solver &) = delete;
     void initialise (Vec2 scale);
@@ -157,11 +149,34 @@ class Solver
     }
     double time () const
     {
-        return steps_ * dt_;
+        return adaptive_ ? time_ : steps_ * maximum_dt_;
     }
     std::size_t memory_bytes () const;
+    std::size_t geometry_bytes () const
+    {
+        return geometry_bytes_;
+    }
+
+    bool backflow_observed () const
+    {
+        return backflow_observed_;
+    }
+    double density () const
+    {
+        return density_;
+    }
+    double next_timestep () const
+    {
+        return next_dt_;
+    }
+    double last_timestep () const
+    {
+        return last_dt_;
+    }
 
   private:
+    void attempt_step ();
+    void choose_next ();
     void check_velocity (const Velocity &velocity);
     void project ();
     void
@@ -169,21 +184,28 @@ class Solver
                      bool initial);
 
     void audit_momentum ();
-    std::optional<CutGeometry> cut_;
     Grid grid_;
-    std::optional<CutMomentum> cut_momentum_;
+    CutMomentum cut_momentum_;
     double density_, viscosity_;
+    Vec2 body_force_;
     std::vector<Vec2> wall_force_, candidate_wall_force_;
-    double dt_, viscosity_dt_, dt_over_density_;
+    double dt_, maximum_dt_, minimum_dt_, adaptive_cfl_;
+    double next_dt_{}, last_dt_{}, time_{},
+        next_reconstruction_rate_{};
+    std::size_t rejected_steps_{};
+    std::string_view next_limit_ = "configured-maximum";
+    bool adaptive_;
+
     int limit_;
-    Velocity velocity_, advected_, candidate_;
+    Velocity velocity_, candidate_;
     std::vector<double> pressure_, candidate_pressure_;
     PressureProjection projection_;
     StepReport report_;
-    std::size_t cut_storage_bytes_{};
+    std::size_t cut_storage_bytes_{}, geometry_bytes_{};
     std::size_t steps_{};
     std::size_t backflow_steps_{};
     bool initialised_{};
+    bool backflow_observed_{};
     bool measure_work_{};
 };
 } // namespace aviator

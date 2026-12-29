@@ -6,11 +6,75 @@
 
 namespace aviator
 {
+PressureRegions::PressureRegions (
+    std::span<const PressureRow> rows,
+    std::span<const std::uint8_t> active,
+    std::span<const std::uint8_t> fed
+)
+    : component_(rows.size(), -1)
+{
+    std::vector<int> pending;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        if (!active[i] || component_[i] >= 0)
+            continue;
+        const int region = static_cast<int>(sizes_.size());
+        component_[i] = region;
+        pending.push_back(static_cast<int>(i));
+        bool anchor = false, inlet = false;
+        for (std::size_t k = 0; k < pending.size(); ++k)
+        {
+            const int cell = pending[k];
+            anchor |= rows[cell].anchor > 0;
+            inlet |= fed[cell] != 0;
+            for (const auto neighbour :
+                 rows[cell].neighbour)
+                if (active[neighbour] &&
+                    component_[neighbour] < 0)
+                {
+                    component_[neighbour] = region;
+                    pending.push_back(neighbour);
+                }
+        }
+        if (inlet && !anchor)
+            throw ConfigurationError(
+                "Inlet fluid region " +
+                std::to_string(region) +
+                " has no pressure outlet"
+            );
+        anchored_.push_back(anchor);
+        sizes_.push_back(static_cast<int>(pending.size()));
+        pending.clear();
+    }
+    sums_.resize(sizes_.size());
+}
+
+void PressureRegions::remove_component_means (
+    std::span<double> values
+)
+{
+    std::ranges::fill(sums_, 0.);
+    for (std::size_t i = 0; i < values.size(); ++i)
+        if (component_[i] >= 0 && !anchored_[component_[i]])
+            sums_[component_[i]] += values[i];
+    for (std::size_t i = 0; i < sums_.size(); ++i)
+        sums_[i] /= sizes_[i];
+    for (std::size_t i = 0; i < values.size(); ++i)
+        if (component_[i] >= 0 && !anchored_[component_[i]])
+            values[i] -= sums_[component_[i]];
+}
+
+std::size_t PressureRegions::memory_bytes () const
+{
+    return (component_.capacity() + sizes_.capacity()) *
+               sizeof(int) +
+           anchored_.capacity() +
+           sums_.capacity() * sizeof(double);
+}
+
 PressureMultigrid::PressureMultigrid (
     Extent extent,
     std::span<const PressureRow> rows,
-    double wx,
-    double wy,
     std::span<const std::array<double, 4>> weights
 )
 {
@@ -28,11 +92,8 @@ PressureMultigrid::PressureMultigrid (
         );
         for (int edge = 0; edge < 4; ++edge)
             if (row.neighbour[edge] != i)
-                fine.edges.push_back(
-                    {row.neighbour[edge],
-                     weights.empty() ? (edge < 2 ? wx : wy)
-                                     : weights[i][edge]}
-                );
+                fine.edges.push_back({row.neighbour[edge],
+                                      weights[i][edge]});
     }
     fine.nodes.push_back(
         {0, 0, static_cast<int>(fine.edges.size()), 0, 0}

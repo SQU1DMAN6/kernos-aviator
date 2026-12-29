@@ -36,14 +36,6 @@ void array (
     out << ']';
 }
 constexpr int schema_version = 2;
-const char *geometry_name (
-    GeometryModel model
-)
-{
-    return model == GeometryModel::cut_cell ? "cut-cell"
-                                            : "cell-centre";
-}
-
 void vector (
     std::ostream &out, Vec2 value
 )
@@ -55,7 +47,9 @@ void momentum (
     std::ostream &out, const MomentumBalance &balance
 )
 {
-    out << "{\"sweeps\":" << balance.sweeps;
+    out << "{\"sweeps\":" << balance.sweeps
+        << ",\"reconstructed_links\":"
+        << balance.reconstructed_links;
     const auto entry = [&] (const char *name, Vec2 value)
     {
         out << ",\"" << name << "\":";
@@ -67,6 +61,7 @@ void momentum (
     entry("obstacle_viscous_ns_per_m",
           balance.obstacle_viscous);
     entry("constraint_ns_per_m", balance.constraint);
+    entry("body_ns_per_m", balance.body);
     entry("pressure_ns_per_m", balance.pressure);
     entry("obstacle_pressure_ns_per_m",
           balance.obstacle_pressure);
@@ -138,7 +133,7 @@ void surface (
 {
     const double missing =
         std::numeric_limits<double>::quiet_NaN();
-    out << "{\"schema_version\":1,\"surface_id\":"
+    out << "{\"schema_version\":2,\"surface_id\":"
            "\"cylinder\","
            "\"normal_convention\":\"solid-to-fluid\","
            "\"diameter_m\":"
@@ -152,9 +147,26 @@ void surface (
     vector(out, loads.viscous_force);
     out << ",\"total_force_n_per_m\":";
     vector(out, loads.total_force);
-    out << ",\"drag_n_per_m\":" << loads.total_force.x
-        << ",\"lift_n_per_m\":" << loads.total_force.y
-        << ",\"cd\":";
+    out << ",\"discrete_pressure_force_n_per_m\":";
+    vector(out, loads.discrete_pressure_force);
+    out << ",\"discrete_viscous_force_n_per_m\":";
+    vector(out, loads.discrete_viscous_force);
+    out << ",\"physical_minus_discrete_force_n_per_m\":";
+    vector(out,
+           {loads.total_force.x -
+                loads.discrete_pressure_force.x -
+                loads.discrete_viscous_force.x,
+            loads.total_force.y -
+                loads.discrete_pressure_force.y -
+                loads.discrete_viscous_force.y});
+    out << ",\"pressure_coverage\":"
+        << loads.pressure_coverage
+        << ",\"viscous_coverage\":"
+        << loads.viscous_coverage << ",\"drag_n_per_m\":";
+    number(out, loads.total_force.x);
+    out << ",\"lift_n_per_m\":";
+    number(out, loads.total_force.y);
+    out << ",\"cd\":";
     number(out,
            loads.coefficients ? loads.coefficients->x
                               : missing);
@@ -171,6 +183,8 @@ void surface (
         comma = true;
         out << "{\"centre_m\":";
         vector(out, sample.centre);
+        out << ",\"centroid_m\":";
+        vector(out, sample.centroid);
         out << ",\"start_m\":";
         vector(out, sample.start);
         out << ",\"end_m\":";
@@ -180,15 +194,22 @@ void surface (
         out << ",\"length_m\":" << sample.length
             << ",\"angle_rad\":" << sample.angle
             << ",\"fluid_cell\":" << sample.fluid_cell
-            << ",\"pressure_pa_relative\":"
-            << sample.pressure << ",\"cp\":";
+            << ",\"pressure_pa_relative\":";
+        number(out, sample.pressure);
+        out << ",\"pressure_supported\":"
+            << (sample.pressure_supported ? "true"
+                                          : "false")
+            << ",\"viscous_supported\":"
+            << (sample.viscous_supported ? "true" : "false")
+            << ",\"cp\":";
         number(out,
                loads.dynamic_pressure.value_or(0) > 0
                    ? sample.pressure /
                          *loads.dynamic_pressure
                    : missing);
-        out << ",\"shear_pa\":" << sample.shear
-            << ",\"pressure_traction_pa\":";
+        out << ",\"shear_pa\":";
+        number(out, sample.shear);
+        out << ",\"pressure_traction_pa\":";
         vector(out, sample.pressure_traction);
         out << ",\"viscous_traction_pa\":";
         vector(out, sample.viscous_traction);
@@ -225,7 +246,7 @@ void Diagnostics::run (
           << "\",\"display\":\"" << display
           << "\",\"scenario\":\"" << scenario_name(config)
           << "\",\"geometry\":\""
-          << geometry_name(config.geometry)
+          << "cut-cell"
           << "\",\"grid\":[" << config.grid.width << ','
           << config.grid.height << "],\"domain_m\":["
           << config.domain.x << ',' << config.domain.y
@@ -276,6 +297,13 @@ void Diagnostics::run (
            config.boundary.channel
                ? config.boundary.inlet_mean
                : std::numeric_limits<double>::quiet_NaN());
+    file_ << ",\"timestep_mode\":\""
+          << (config.adaptive ? "adaptive" : "fixed")
+          << "\",\"adaptive_cfl\":" << config.adaptive_cfl
+          << ",\"body_acceleration_m_s2\":";
+    vector(file_, config.body_force);
+    file_ << ",\"top_wall_speed_m_s\":"
+          << config.boundary.top_wall_speed;
     boundaries(file_, config.boundary);
     file_ << "}\n";
 }
@@ -300,9 +328,11 @@ void Diagnostics::step (
           << ",\"iterations\":" << pcg.iterations
           << ",\"iteration_limit\":" << pcg.limit
           << ",\"solver_ms\":" << report.solver_ms
+          << ",\"momentum_ms\":" << report.momentum_ms
           << ",\"pressure_ms\":" << report.pressure_ms
           << ",\"solver_bytes\":" << solver.memory_bytes()
-          << ",\"courant\":";
+          << ",\"geometry_bytes\":"
+          << solver.geometry_bytes() << ",\"courant\":";
     number(file_, report.courant);
     file_ << ",\"speed_max_m_s\":";
     number(file_, report.maximum_speed);
@@ -353,6 +383,35 @@ void Diagnostics::step (
         file_ << ",\"" << name << "\":";
         number(file_, value);
     };
+    measurement("accepted_dt_s", report.accepted_dt);
+    measurement("attempted_dt_s", report.attempted_dt);
+    measurement("minimum_dt_s", report.minimum_dt);
+    measurement("reconstructed_volume_rate_per_s",
+                report.reconstruction_rate);
+    measurement("local_advection_rate_per_s",
+                report.local_advective_rate);
+    file_ << ",\"timestep_limiter\":\""
+          << report.limiting_condition
+          << "\",\"rejected_steps\":"
+          << report.rejected_steps
+          << ",\"last_rejection_reason\":"
+          << std::quoted(report.rejection_reason);
+    if (flow)
+    {
+        file_ << ",\"outlet_qualification\":\""
+              << (flow->outlet_qualified
+                      ? "outflow"
+                      : "backflow-exterior-unresolved")
+              << "\",\"outlet_backflow_interior_momentum_n_"
+                 "per_m\":";
+        vector(file_, flow->backflow_interior_momentum);
+        measurement("outlet_backflow_mass_kg_per_m_s",
+                    solver.density() * flow->backflow);
+        measurement(
+            "outlet_backflow_interior_power_w_per_m",
+            flow->backflow_interior_power
+        );
+    }
     measurement("integrated_divergence_m2_s",
                 pcg.converged ? pcg.after.integral_m2_s
                               : missing);
@@ -478,31 +537,82 @@ void save_snapshot (
         << "],\"v_extent\":[" << nx << ',' << ny + 1 << ']';
     boundaries(out, grid.boundary());
     out << ",\"solid\":";
-    array(out, grid.occupancy().cells());
+    std::vector<int> solid;
+    solid.reserve(grid.layout().cells());
+    for (const double area : grid.geometry().volume())
+        solid.push_back(area == 0);
+    array(out, solid);
     out << ",\"u_m_s\":";
     face_field(out, grid, solver.velocity(), horizontal);
     out << ",\"v_m_s\":";
     face_field(out, grid, solver.velocity(), vertical);
     out << ",\"pressure_pa_relative\":";
     array(out, solver.pressure());
-    out << ",\"geometry\":\""
-        << geometry_name(config.geometry) << '"';
-    if (const auto *cut = grid.cut_geometry())
+    const auto &geometry = grid.geometry();
+    out << ",\"geometry\":\"cut-cell\",\"fluid_area_m2\":";
+    array(out, geometry.volume());
+    out << ",\"solid_area_m2\":";
+    std::vector<double> solid_areas;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            solid_areas.push_back(geometry.solid_area(i,
+                                                      j));
+    array(out, solid_areas);
+    for (const auto axis : {horizontal, vertical})
     {
-        out << ",\"fluid_area_m2\":";
-        array(out, cut->volume());
-        for (const auto axis : {horizontal, vertical})
-        {
-            out << (axis == horizontal
-                        ? ",\"u_aperture_m\":"
-                        : ",\"v_aperture_m\":");
-            std::vector<double> lengths;
-            lengths.reserve(cut->faces(axis).size());
-            for (const auto aperture : cut->faces(axis))
-                lengths.push_back(aperture.length);
-            array(out, lengths);
-        }
+        out << (axis == horizontal ? ",\"u_aperture_m\":"
+                                   : ",\"v_aperture_m\":");
+        const auto &f = grid.faces(axis);
+        std::vector<double> lengths;
+        for (int j = 0; j < ny + (axis == vertical); ++j)
+            for (int i = 0; i < nx + (axis == horizontal);
+                 ++i)
+                lengths.push_back(
+                    geometry.faces(axis)[f.index(i, j)]
+                        .length
+                );
+        array(out, lengths);
     }
+    out << ",\"geometry_metrics\":{\"schema_version\":1,"
+           "\"minimum_fluid_area_fraction\":"
+        << geometry.minimum_fraction()
+        << ",\"pressure_cells_below_ten_percent\":"
+        << geometry.small_cells()
+        << ",\"aggregated_momentum_volumes\":"
+        << geometry.attached_fragments()
+        << ",\"u_group_area_m2\":";
+    array(out, geometry.dual(horizontal).group_volume);
+    out << ",\"v_group_area_m2\":";
+    array(out, geometry.dual(vertical).group_volume);
+    for (const auto axis : {horizontal, vertical})
+    {
+        const auto &dual = geometry.dual(axis);
+        const char letter = axis == horizontal ? 'u' : 'v';
+        out << ",\"" << letter << "_group_extent\":["
+            << dual.extent.width << ','
+            << dual.extent.height << ']';
+        out << ",\"" << letter << "_fluid_area_m2\":";
+        array(out, dual.volume);
+        out << ",\"" << letter << "_solid_area_m2\":";
+        std::vector<double> area;
+        area.reserve(dual.volume.size());
+        for (std::size_t f = 0; f < dual.volume.size(); ++f)
+            area.push_back(geometry.dual_solid_area(axis,
+                                                    f));
+        array(out, area);
+    }
+    out << "},\"physical_model\":\"2D incompressible "
+           "constant-density Newtonian fluid, stationary "
+           "circular solid when present\"";
+    out << ",\"timestep\":{\"mode\":\""
+        << (config.adaptive ? "adaptive" : "fixed")
+        << "\",\"last_accepted_s\":"
+        << solver.last_timestep()
+        << ",\"configured_maximum_s\":" << config.dt
+        << ",\"rejected_steps\":"
+        << solver.report().rejected_steps << "}"
+        << ",\"outlet_backflow_observed\":"
+        << (solver.backflow_observed() ? "true" : "false");
     out << ",\"surface_forces\":";
     if (config.cylinder)
         surface(out, measure_surface(solver, config));
@@ -541,19 +651,29 @@ void save_surface_csv (
             << sample.centre.x << ',' << sample.centre.y
             << ',' << sample.length << ','
             << sample.normal.x << ',' << sample.normal.y
-            << ',' << sample.fluid_cell << ','
-            << sample.pressure << ',';
-        if (loads.dynamic_pressure.value_or(0) > 0)
+            << ',' << sample.fluid_cell << ',';
+        if (std::isfinite(sample.pressure))
+            number(out, sample.pressure);
+        out << ',';
+        if (loads.dynamic_pressure.value_or(0) > 0 &&
+            std::isfinite(sample.pressure))
             number(out,
                    sample.pressure /
                        *loads.dynamic_pressure);
-        out << ',' << sample.shear << ','
-            << sample.pressure_traction.x << ','
-            << sample.pressure_traction.y << ','
-            << sample.viscous_traction.x << ','
-            << sample.viscous_traction.y << ','
-            << sample.total_traction.x << ','
-            << sample.total_traction.y << '\n';
+        for (const double value :
+             {sample.shear,
+              sample.pressure_traction.x,
+              sample.pressure_traction.y,
+              sample.viscous_traction.x,
+              sample.viscous_traction.y,
+              sample.total_traction.x,
+              sample.total_traction.y})
+        {
+            out << ',';
+            if (std::isfinite(value))
+                number(out, value);
+        }
+        out << '\n';
     }
     out.close();
 }

@@ -3,6 +3,7 @@
 #include "aviator/configuration.hpp"
 
 #include <array>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -15,6 +16,29 @@ struct PressureRow
     double anchor{};
 };
 
+// One gauge is assigned to each unanchored connected
+// component.
+class PressureRegions
+{
+  public:
+    PressureRegions (std::span<const PressureRow> rows,
+                     std::span<const std::uint8_t> active,
+                     std::span<const std::uint8_t> fed);
+    void remove_component_means (std::span<double> values);
+    std::size_t memory_bytes () const;
+    bool active (
+        std::size_t cell
+    ) const
+    {
+        return component_[cell] >= 0;
+    }
+
+  private:
+    std::vector<int> component_, sizes_;
+    std::vector<std::uint8_t> anchored_;
+    std::vector<double> sums_;
+};
+
 // Constant prolongation within connected 2 x 2 aggregates.
 // Coarse edge weights and anchors are sums of their fine
 // equivalents (P^T A P).
@@ -24,9 +48,7 @@ class PressureMultigrid
     PressureMultigrid (
         Extent extent,
         std::span<const PressureRow> rows,
-        double wx,
-        double wy,
-        std::span<const std::array<double, 4>> weights = {}
+        std::span<const std::array<double, 4>> weights
     );
     void apply (std::span<const double> rhs,
                 std::span<double> result);

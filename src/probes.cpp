@@ -11,72 +11,31 @@ bool clear_path (
     const Grid &grid, Vec2 a, Vec2 b
 )
 {
-    if (const auto *cut = grid.cut_geometry())
-    {
-        const auto &circle = cut->cylinder();
-        const Vec2 p{a.x - circle.centre().x,
-                     a.y - circle.centre().y};
-        const Vec2 d{b.x - a.x, b.y - a.y};
-        const double norm = d.x * d.x + d.y * d.y;
-        const double t =
-            norm > 0 ? std::clamp(-(p.x * d.x + p.y * d.y) /
-                                      norm,
-                                  0.,
-                                  1.)
-                     : 0;
-        return std::hypot(p.x + t * d.x, p.y + t * d.y) >=
-               circle.radius();
-    }
-    const auto domain = grid.layout().domain();
-    const auto &boundary = grid.boundary();
-    // A sample on an open domain face is traced to its
-    // fluid-side limit.
-    const auto inside = [&] (Vec2 p)
-    {
-        if (!boundary.periodic_x && p.x == domain.x)
-            p.x = std::nextafter(domain.x, 0.);
-        if (!boundary.periodic_y && p.y == domain.y)
-            p.y = std::nextafter(domain.y, 0.);
-        return p;
-    };
-    return trace_segment(grid.occupancy(),
-                         inside(a),
-                         inside(b),
-                         boundary.periodic_x,
-                         boundary.periodic_y)
-               .end == TraceEnd::complete;
+    return grid.geometry().trace(a, b, true).end ==
+           TraceEnd::complete;
 }
 
 bool clear_rectangle (
     const Grid &grid, Vec2 low, Vec2 high
 )
 {
-    if (const auto *cut = grid.cut_geometry())
-    {
-        const auto &circle = cut->cylinder();
-        const auto c = circle.centre();
-        const Vec2 nearest{std::clamp(c.x, low.x, high.x),
-                           std::clamp(c.y, low.y, high.y)};
-        return std::hypot(nearest.x - c.x,
-                          nearest.y - c.y) >=
-               circle.radius();
-    }
-    const auto [dx, dy] = grid.layout().spacing();
-    // A degenerate rectangle has already been checked by
-    // the point-to-sample traces.
-    if (low.x == high.x || low.y == high.y)
+    const auto &circle = grid.geometry().cylinder();
+    if (!circle)
         return true;
-    for (int j = static_cast<int>(std::floor(low.y / dy));
-         j * dy < high.y;
-         ++j)
-        for (int i =
-                 static_cast<int>(std::floor(low.x / dx));
-             i * dx < high.x;
-             ++i)
-            if ((i + 1) * dx > low.x &&
-                (j + 1) * dy > low.y && !grid.fluid(i, j))
-                return false;
-    return true;
+    auto c = circle->centre();
+    const auto domain = grid.layout().domain();
+    if (grid.boundary().periodic_x)
+        c.x += domain.x *
+               std::round(((low.x + high.x) / 2 - c.x) /
+                          domain.x);
+    if (grid.boundary().periodic_y)
+        c.y += domain.y *
+               std::round(((low.y + high.y) / 2 - c.y) /
+                          domain.y);
+    const Vec2 nearest{std::clamp(c.x, low.x, high.x),
+                       std::clamp(c.y, low.y, high.y)};
+    return std::hypot(nearest.x - c.x, nearest.y - c.y) >=
+           circle->radius();
 }
 
 double snap_index (
@@ -126,7 +85,6 @@ Probes::Probes (
 )
 {
     const auto &layout = grid.layout();
-    const auto [nx, ny] = layout.extent();
     const auto [dx, dy] = layout.spacing();
     const auto [width, height] = layout.domain();
     const auto &boundary = grid.boundary();
@@ -146,19 +104,11 @@ Probes::Probes (
             support.status = ProbeStatus::outside_domain;
         else
         {
-            const auto *cut = grid.cut_geometry();
             if (boundary.periodic_x && p.x == width)
                 p.x = 0;
             if (boundary.periodic_y && p.y == height)
                 p.y = 0;
-            const int i_cell =
-                std::min(nx - 1,
-                         static_cast<int>(p.x / dx));
-            const int j_cell =
-                std::min(ny - 1,
-                         static_cast<int>(p.y / dy));
-            if (cut ? cut->cylinder().contains(p)
-                    : !grid.fluid(i_cell, j_cell))
+            if (grid.geometry().solid_at(p))
                 support.status = ProbeStatus::inside_solid;
             else
                 for (int component = 0; component < 4;
@@ -230,11 +180,26 @@ Probes::Probes (
                         {
                             const auto [ci, cj] =
                                 grid.cell_coordinates(i, j);
-                            if (regular_fluid_cell(grid,
-                                                   ci,
-                                                   cj) &&
-                                (component == 2 ||
-                                 field.supported(ci, cj)))
+                            const bool available =
+                                component == 2
+                                    ? regular_fluid_cell(
+                                          grid, ci, cj
+                                      )
+                                    : grid.fluid(ci, cj) &&
+                                          !grid.geometry()
+                                               .solid_at(
+                                                   layout.centre(
+                                                       ci,
+                                                       cj
+                                                   )
+                                               ) &&
+                                          field.support()
+                                                  [layout.cell(
+                                                      ci, cj
+                                                  )] !=
+                                              GradientSupport::
+                                                  unavailable;
+                            if (available)
                             {
                                 stencil.index[k] =
                                     layout.cell(ci, cj);

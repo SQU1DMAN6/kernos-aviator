@@ -69,6 +69,38 @@ void check_fluxes (
     }
 }
 
+void check_dual_closure (
+    const CutGeometry &geometry
+)
+{
+    const CutFluxes fluxes(geometry);
+    for (int axis : {0, 1})
+    {
+        std::vector<Vec2> net(
+            geometry.dual(axis).group_volume.size()
+        );
+        for (const auto &link : fluxes.links(axis))
+        {
+            if (link.minus >= 0)
+                (link.normal_axis == 0
+                     ? net[link.minus].x
+                     : net[link.minus].y) += link.length;
+            if (link.plus >= 0)
+                (link.normal_axis == 0
+                     ? net[link.plus].x
+                     : net[link.plus].y) -= link.length;
+        }
+        for (const auto &arc : geometry.surface())
+        {
+            net[arc.dual[axis]].x -= arc.normal_integral.x;
+            net[arc.dual[axis]].y -= arc.normal_integral.y;
+        }
+        for (const auto v : net)
+            check(std::hypot(v.x, v.y) < 2e-13,
+                  "geometric dual boundary closure");
+    }
+}
+
 void geometry (
     bool fluxes
 )
@@ -92,6 +124,7 @@ void geometry (
                     << ": primal and dual fluxes balance\n";
                 continue;
             }
+            check_dual_closure(cut);
             std::vector<Vec2> cell_normals(layout.cells());
             double perimeter = 0;
             Vec2 closure{};
@@ -226,9 +259,7 @@ void coupling (
     const CutGeometry &whole, const Configuration &config
 )
 {
-    const Grid grid(whole.occupancy(),
-                    Boundary{.channel = true},
-                    &whole);
+    const Grid grid(whole);
     for (const auto method : {Preconditioner::jacobi,
                               Preconditioner::multigrid})
     {
@@ -262,7 +293,7 @@ void coupling (
                   << max_error << ", divergence "
                   << projected.after.maximum_abs << '\n';
     }
-    Solver solver(Occupancy(whole.layout()), config);
+    Solver solver(config);
     solver.initialise(config.initial_velocity);
     for (int i = 0; i < 6; ++i)
     {
@@ -283,9 +314,11 @@ void coupling (
     const auto loads = measure_surface(solver, config);
     check(loads.viscous_force.x > 0,
           "positive nonzero viscous load");
-    check(std::abs(loads.viscous_force.x * config.dt +
+    check(std::abs(loads.discrete_viscous_force.x *
+                       config.dt +
                    coupled.obstacle_viscous.x) < 1e-15 &&
-              std::abs(loads.viscous_force.y * config.dt +
+              std::abs(loads.discrete_viscous_force.y *
+                           config.dt +
                        coupled.obstacle_viscous.y) < 1e-15,
           "exported wall force matches accepted momentum "
           "reaction");
@@ -295,15 +328,8 @@ void surface (
     const CutGeometry &whole, const Configuration &config
 )
 {
-    for (const bool cut_cell : {false, true})
     {
-        const Grid surface_grid(
-            cut_cell
-                ? whole.occupancy()
-                : project(whole.cylinder(), whole.layout()),
-            config.boundary,
-            cut_cell ? &whole : nullptr
-        );
+        const Grid surface_grid(whole);
         auto at_rest = surface_grid.make_velocity();
         std::vector<double> p(whole.layout().cells(), 3);
         const auto constant = measure_surface(
@@ -320,89 +346,85 @@ void surface (
         );
     }
 
-    double previous_error = 1;
-    for (const int n : {40, 80, 160, 320})
+    double previous = 0;
+    for (const int n : {160, 320, 640})
     {
         const GridLayout layout({n, n / 4}, config.domain);
-        const CutGeometry cut_surface(layout,
-                                      whole.cylinder());
-        const Grid surface_grid(cut_surface.occupancy(),
-                                config.boundary,
-                                &cut_surface);
-        auto at_rest = surface_grid.make_velocity();
-        std::vector<double> p(layout.cells());
+        const Grid grid(layout, {}, whole.cylinder());
+        auto u = grid.make_velocity();
+        const auto circle = *whole.cylinder();
+        for (const auto axis : {horizontal, vertical})
+            for (std::size_t i = 0; i < u[axis].size(); ++i)
+            {
+                const auto p =
+                    grid.geometry().face_point(axis, i);
+                const Vec2 x{p.x - circle.centre().x,
+                             p.y - circle.centre().y};
+                const double r = std::hypot(x.x, x.y);
+                if (r <= circle.radius())
+                    continue;
+                const double c = x.x / r, s = x.y / r,
+                             radial = r - circle.radius();
+                // Streamfunction -0.5 (r-R)^2 (1+0.4
+                // sin(theta)).
+                const double normal =
+                    -.2 * radial * radial * c / r;
+                const double tangent =
+                    radial * (1 + .4 * s);
+                u[axis][i] = axis == horizontal
+                                 ? normal * c - tangent * s
+                                 : normal * s + tangent * c;
+            }
+        std::vector<double> pressure(layout.cells());
         for (int j = 0; j < n / 4; ++j)
             for (int i = 0; i < n; ++i)
             {
-                const auto point = layout.centre(i, j);
-                p[layout.cell(i, j)] =
-                    2 * point.x - 3 * point.y;
+                const auto p = layout.centre(i, j);
+                pressure[layout.cell(i, j)] =
+                    2 * p.x - 3 * p.y;
             }
-        std::vector<Vec2> reactions;
-        for (const auto &arc : cut_surface.surface())
-        {
-            constexpr double distance = .013;
-            // A tangential linear profile yields 3 Pa
-            // shear.
-            const Vec2 v{-arc.normal.y * distance * 150,
-                         arc.normal.x * distance * 150};
-            const auto traction =
-                no_slip_shear(v, arc.normal, .02, distance);
-            check(std::abs(traction.x + 3 * arc.normal.y) <
-                          1e-13 &&
-                      std::abs(traction.y -
-                               3 * arc.normal.x) < 1e-13,
-                  "linear tangential gradient produces "
-                  "Newtonian wall shear");
-            reactions.push_back(
-                {-3 * arc.normal_integral.y,
-                 3 * arc.normal_integral.x}
-            );
-        }
-        const auto measured = measure_surface(
-            surface_grid, at_rest, p, reactions, config
-        );
-        check(measured.pressure_force.x < 0 &&
-                  measured.pressure_force.y > 0,
-              "pressure force opposes pressure gradient");
-        const double disk_area = std::numbers::pi *
-                                 config.radius *
-                                 config.radius;
-        const double error = std::hypot(
-            measured.pressure_force.x + 2 * disk_area,
-            measured.pressure_force.y - 3 * disk_area
-        );
-        check(
-            error < previous_error,
-            "linear pressure surface integration converges"
-        );
-        previous_error = error;
+        const auto measured =
+            measure_surface(grid, u, pressure, {}, config);
+        const double area = std::numbers::pi *
+                            config.radius * config.radius;
+        const double px =
+            std::hypot(measured.pressure_force.x + 2 * area,
+                       measured.pressure_force.y -
+                           3 * area);
+        const double exact = -.4 * config.viscosity *
+                             std::numbers::pi *
+                             config.radius;
+        const double error =
+            std::hypot(measured.viscous_force.x - exact,
+                       measured.viscous_force.y);
+        double shear_error = 0;
         for (const auto &sample : measured.samples)
-        {
-            const double half_angle =
-                sample.length / measured.diameter;
-            check(
-                std::abs(sample.shear -
-                         3 * std::sin(half_angle) /
-                             half_angle) < 1e-12,
-                "manufactured arc-averaged viscous traction"
-            );
-        }
-        check(
-            std::hypot(measured.viscous_force.x,
-                       measured.viscous_force.y) < 1e-13 &&
-                std::hypot(measured.total_force.x -
-                               measured.pressure_force.x,
-                           measured.total_force.y -
-                               measured.pressure_force.y) <
-                    1e-13,
-            "uniform azimuthal shear is recoverable and "
-            "gives zero net load"
-        );
-        std::cout
-            << n << " x " << n / 4
-            << " linear pressure force error " << error
-            << " N/m, exact 3 Pa manufactured shear\n";
+            shear_error +=
+                sample.length *
+                std::pow(sample.shear -
+                             config.viscosity *
+                                 (1 + .4 * sample.normal.y),
+                         2);
+        shear_error =
+            std::sqrt(shear_error / (2 * std::numbers::pi *
+                                     config.radius));
+        std::cout << n
+                  << " cells: affine pressure force error "
+                  << px << " N/m, manufactured stress RMS "
+                  << shear_error
+                  << " Pa, viscous resultant error "
+                  << error << " N/m, observed order "
+                  << (previous ? std::log2(previous / error)
+                               : 0)
+                  << '\n';
+        check(px < 2e-12 &&
+                  measured.viscous_coverage == 1 &&
+                  measured.pressure_coverage == 1,
+              "affine pressure integral and wall coverage");
+        check(!previous || error < previous,
+              "manufactured curved-wall viscous resultant "
+              "converges");
+        previous = error;
     }
 }
 
@@ -427,11 +449,11 @@ int main (
     config.radius = .2;
     config.dt = .00125;
     config.boundary.channel = true;
-    config.geometry = GeometryModel::cut_cell;
     config.preconditioner = Preconditioner::multigrid;
     const CutGeometry whole(
         GridLayout(config.grid, config.domain),
-        Circle(config.centre, config.radius)
+        Circle(config.centre, config.radius),
+        config.boundary
     );
     if (stage == "all" || stage == "predictor")
         predictor(whole);

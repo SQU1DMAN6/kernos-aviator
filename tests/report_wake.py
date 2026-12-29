@@ -14,13 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from analyse_wake import analyse_files
 
 
-PAIRS = (("coarse to middle", "cell-coarse", "cell-medium"),
-         ("middle to fine", "cell-medium", "cell-fine"),
-         ("half timestep", "cell-medium", "cell-half-step"),
-         ("longer outlet", "cell-medium", "cell-long-outlet"),
-         ("rest startup", "cell-medium", "cell-rest"),
-         ("cut-cell resolution", "cut-coarse", "cut-medium"),
-         ("cut-cell longer outlet", "cut-coarse", "cut-long-outlet"))
+PAIRS = (("coarse to middle", "coarse", "medium"),
+         ("middle to fine", "medium", "fine"),
+         ("half timestep", "medium", "half-step"),
+         ("longer outlet", "medium", "long-outlet"))
 
 
 def rows(path):
@@ -56,7 +53,6 @@ def case_summary(case, path):
     if f"Accepted {round(duration / float(dt))} steps" not in path_log.read_text():
         return {"status": "pending"}
     raw = analyse_files(path / "forces.csv", path / "probes.csv")
-    (path / "wake-analysis.json").write_text(json.dumps(raw, indent=2, allow_nan=False) + "\n")
     rows_count, backflow_count, maximum_backflow, maximum_width, maximum_divergence = 0, 0, 0., 0., 0.
     longest, current, started = 0, 0, None
     with event_reader(path / "events.jsonl") as stream:
@@ -79,6 +75,12 @@ def case_summary(case, path):
             else:
                 current = 0
     assert rows_count == round(duration / float(dt))
+    if backflow_count:
+        raw["status"]="inconclusive"
+        raw["reasons"].append("Accepted-step log recorded unqualified outlet backflow")
+        raw["frequency_hz"]=raw["strouhal"]=None
+        raw["analysis_interval_s"]=None
+    (path / "wake-analysis.json").write_text(json.dumps(raw,indent=2,allow_nan=False)+"\n")
     force = rows(path / "forces.csv")
     interval = raw["analysis_interval_s"] or [max(0, duration-20), duration]
     selected = [r for r in force if interval[0] <= float(r["time_s"]) <= interval[1]]
@@ -91,6 +93,7 @@ def case_summary(case, path):
             "accepted_steps": rows_count, "duration_s": duration, "startup": start,
             "reynolds": .4 * .4 / float(viscosity), "status": raw["status"],
             "frequency_hz": raw["frequency_hz"], "frequency_resolution_hz": raw.get("frequency_resolution_hz"),
+            "frequency_uncertainty_hz": raw.get("frequency_uncertainty_hz"),
             "strouhal": raw["strouhal"], "analysis_interval_s": raw["analysis_interval_s"],
             "lift_rms": raw.get("lift_rms"), "phase_deg": raw.get("phase_deg"),
             "time_domain_crossings": crossing_checks,
@@ -129,6 +132,7 @@ def compare(folder, ca, cb, a, b):
                     for k in range(-half_period, half_period+1))
     return {"status": "consistent" if difference <= allowed and amp_delta <= .20 else "sensitive",
             "frequency_difference_hz": difference, "frequency_tolerance_hz": allowed,
+            "frequency_consistent": difference <= allowed, "lift_amplitude_consistent": amp_delta <= .20,
             "lift_rms_relative_change": amp_delta, "phase_aligned_lift_correlation": corr,
             "phase_aligned_time_shift_s": lag*.05, "compared_interval_s": [low, high]}
 
@@ -139,7 +143,10 @@ def main():
     args = parser.parse_args()
     cases = {case: case_summary(case, args.evidence / case) for case in CASES}
     comparisons = {name: compare(args.evidence, a, b, cases[a], cases[b]) for name, a, b in PAIRS}
-    data = {"schema_version": 1, "cases": cases, "comparisons": comparisons}
+    spatial = [cases[case]["frequency_hz"] for case in ("coarse", "medium", "fine")
+               if cases[case].get("frequency_hz") is not None]
+    data = {"schema_version": 1, "cases": cases, "comparisons": comparisons,
+            "qualified_grid_frequency_range_hz": [min(spatial),max(spatial)] if len(spatial)==3 else None}
     (args.evidence / "study-summary.json").write_text(json.dumps(data, indent=2, allow_nan=False)+"\n")
     for case, row in cases.items():
         print(case, row["status"], row.get("frequency_hz"), row.get("backflow_steps"))

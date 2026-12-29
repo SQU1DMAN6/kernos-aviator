@@ -96,48 +96,30 @@ The physics evidence compares the unobstructed channel against the analytical
 profile in its central section and compares the cylinder on 8 m and 12 m
 channels at equal physical time and spacing.
 
-## 0.0.3 cut-cell evidence
+## Archived releases
 
-```sh
-make -j test
-build/release/test_cut geometry
-build/release/test_cut flux
-build/release/test_cut predictor
-build/release/test_cut coupling
-build/release/test_cut surface
-python3 tests/surface_benchmark.py build/release/kernos-aviator evidence/0.0.3/003-E
-mkdir -p evidence/0.0.3/003-E/desktop
-python3 tests/desktop.py build/release/kernos-aviator evidence/0.0.3/003-E/desktop \
-  --surface-views --scenario open-cylinder --geometry cut-cell --cylinder 2 .9 .2
-```
+Reproduce the older evidence using its original commit and the commands in
+that release’s change record. The 0.0.4 reference commit is `3f28842`.
 
-The benchmark compares the two geometry models at 0.2 s and uses 24
-length-weighted angular bins. It records successive differences and a
-timestep-halving control, plus three consecutive fine-grid timing runs
-and their snapshot checksum. Use the default single worker to obtain
-isolated timings throughout. `--jobs N` runs the refinement cases in
-parallel while the three timing repeats still run in sequence. Gate results
-are reported independently in `refinement-summary.json`, including failed
-component criteria.
-
-## 0.0.4 flow diagnostics and wake
+## 0.0.5 cut-cell release
 
 ```sh
 make -j test
 make -j CONFIG=debug test
 make -j CONFIG=headless test
 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 make -j CONFIG=sanitisers test
-python3 tests/wake_study.py build/release/kernos-aviator evidence/0.0.4/004-E
-PYTHONDONTWRITEBYTECODE=1 python3 tests/report_wake.py evidence/0.0.4/004-E
-python3 tests/diagnostic_benchmark.py build/release/kernos-aviator evidence/0.0.4/004-F/performance
+python3 tests/surface_benchmark.py build/release/kernos-aviator evidence/0.0.5/005-C/refinement
+python3 tests/wake_study.py build/release/kernos-aviator evidence/0.0.5/005-D
+PYTHONDONTWRITEBYTECODE=1 python3 tests/report_wake.py evidence/0.0.5/005-D
+python3 tests/plot_wake.py evidence/0.0.5/005-D
+python3 tests/diagnostic_benchmark.py build/release/kernos-aviator evidence/0.0.5/005-E/performance
 ```
 
-The wake study runs an 80 s trajectory for each Re = 100 case. Use
-`--cases` to rerun a single case and `--jobs` for concurrent execution.
-The centreline probes are at 2, 4 and 8 cylinder diameters, with an
-off-centre probe at 4 diameters. Each run writes a command receipt with
-an executable SHA-256. The comparison script reads matching accepted
-histories independently. The benchmark records three repeats with and
-without histories, plus dummy-window rendering. Use the X11 replay's
-`--diagnostic-views` option to capture the new views and compare live force,
-probe and energy histories against the headless run.
+The wake runner uses identical physical conditions for 160 × 40, 320 × 80
+and 480 × 120 at Re = 100, with a timestep-halving and outlet-length
+control. Re = 20 has a separate control trajectory. Cases write command
+and executable checksum receipts. Use `--cases` to replay one trajectory.
+The benchmark accepts an optional 0.0.4 executable through `--reference`.
+Its comparison uses the former cut-cell path and matching physical inputs
+on 160 × 40, 320 × 80 and 640 × 160. The X11 replay supports both
+`--surface-views` and `--diagnostic-views`.

@@ -16,26 +16,6 @@ namespace
 {
 using namespace aviator;
 
-Occupancy make_occupancy (
-    const Configuration &config
-)
-{
-    const GridLayout layout(config.grid, config.domain);
-    if (!config.cylinder ||
-        config.geometry == GeometryModel::cut_cell)
-        return Occupancy(layout);
-    auto occupancy =
-        project(Circle(config.centre, config.radius),
-                layout);
-    if (std::ranges::none_of(occupancy.cells(),
-                             [] (auto value)
-                             { return value != 0; }))
-        throw ConfigurationError(
-            "Cylinder covers no grid cell centres"
-        );
-    return occupancy;
-}
-
 void observe (
     const Solver &solver,
     Diagnostics &diagnostics,
@@ -109,11 +89,11 @@ void show_window (
         };
         for (int count = 0;
              count < 4 && !paused && can_step() &&
-             pending >= config.dt;
+             pending >= solver.next_timestep();
              ++count)
         {
-            pending -= config.dt;
             solver.advance();
+            pending -= solver.last_timestep();
             observe(solver,
                     diagnostics,
                     measurements,
@@ -122,10 +102,10 @@ void show_window (
                     show_probes);
         }
         double dropped = 0;
-        if (pending >= config.dt)
+        if (pending >= solver.next_timestep())
         {
             const double remainder =
-                std::fmod(pending, config.dt);
+                std::fmod(pending, solver.next_timestep());
             dropped = pending - remainder;
             pending = remainder;
         }
@@ -229,7 +209,7 @@ int run (
         );
 #endif
     Diagnostics diagnostics(config.diagnostics);
-    Solver solver(make_occupancy(config), config);
+    Solver solver(config);
     Measurements measurements(solver.grid(),
                               config,
                               !config.headless);

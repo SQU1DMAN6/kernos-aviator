@@ -47,7 +47,7 @@ during a resize.
 [Desktop recording](../evidence/0.0.2/002-E/desktop-demo.mp4)
 
 These observations describe the computed low-Reynolds-number transient on the
-160 × 40 cell-centre mask. The visible recirculation is a local flow feature.
+160 × 40 geometry of the archived 0.0.2 run. The visible recirculation is a local flow feature.
 The numerical validation for this release covers the channel profile, flux
 balance, pressure projection and outlet sensitivity.
 [Validation figure](../evidence/0.0.2/002-D/channel-validation.png)
@@ -68,7 +68,8 @@ dimensionless coefficients when the flow has a non-zero inlet reference.
 
 **V** switches to vorticity. Blue indicates negative rotation, amber positive
 rotation and the colour bar marks zero. Grey cells show where the stencil
-has insufficient fluid support. A fixed scale displays its saturated-cell
+has insufficient fluid support. A gold tint identifies reconstructed wall
+values. A fixed scale displays its saturated-cell
 count and permits comparison across frames.
 
 **P** toggles configured world-space probes. The markers show their IDs and

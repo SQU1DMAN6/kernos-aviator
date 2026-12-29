@@ -33,6 +33,8 @@ class Measurements
     void snapshot (std::ostream &out, const Solver &solver);
     void close ();
     std::span<const double> vorticity () const;
+    std::span<const GradientSupport>
+    vorticity_support () const;
     const Probes *probes () const
     {
         return probes_ ? &*probes_ : nullptr;
